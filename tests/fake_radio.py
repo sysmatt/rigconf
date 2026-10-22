@@ -1,0 +1,53 @@
+"""A pretend Yaesu radio on a pty, speaking just enough newcat for the tests."""
+
+import os
+import threading
+import tty
+
+
+class FakeRadio:
+    def __init__(self, state, rid="0761", readonly=(), ai="0"):
+        self.state = dict(state)
+        self.state["ID"] = rid
+        self.state["AI"] = ai
+        self.readonly = set(readonly)
+        self.writes = []
+        self.master, slave = os.openpty()
+        tty.setraw(slave)
+        self.port = os.ttyname(slave)
+        self._slave = slave
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _reply(self, text):
+        os.write(self.master, text.encode())
+
+    def _handle(self, cmd):
+        # Longest matching key wins, so "EX010101" beats "EX0101".
+        for key in sorted(self.state, key=len, reverse=True):
+            if cmd.startswith(key):
+                value = cmd[len(key):]
+                if value == "":
+                    self._reply(f"{key}{self.state[key]};")
+                elif key in self.readonly or key == "ID":
+                    self._reply("?;")
+                else:
+                    if key != "AI":
+                        self.writes.append((key, value))
+                    self.state[key] = value
+                return
+        self._reply("?;")
+
+    def _run(self):
+        buf = b""
+        while True:
+            try:
+                buf += os.read(self.master, 1024)
+            except OSError:
+                return
+            while b";" in buf:
+                cmd, buf = buf.split(b";", 1)
+                self._handle(cmd.decode())
+
+    def close(self):
+        os.close(self.master)
+        os.close(self._slave)

@@ -1,0 +1,16 @@
+[project]
+name = "rigconf"
+version = "0.1.0"
+description = "Save and restore Yaesu transceiver settings profiles over CAT"
+requires-python = ">=3.11"
+dependencies = ["pyserial>=3.5"]
+
+[project.scripts]
+rigconf = "rigconf.cli:main"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

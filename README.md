@@ -1,0 +1,110 @@
+# rigconf
+
+Save and restore Yaesu transceiver settings as named profiles from the
+command line, over the radio's own USB CAT port.
+
+```
+rigconf save hexbeam        # radio -> ~/.config/rigconf/<rig>/profiles/hexbeam.toml
+rigconf load dipole         # profile -> radio (only what differs, verified)
+rigconf diff hexbeam        # what's different right now?
+rigconf undo                # put back what the last load changed
+```
+
+Supported: **FTDX10**, **FT-991A** (and FT-991), **FT-891**. All three use
+Yaesu's "newcat" CAT dialect, where almost every menu item can be read and
+written with the `EX` command. Hamlib doesn't model those menus, so rigconf
+talks to the serial port directly.
+
+## Install
+
+```
+pipx install .            # or: pip install -e .
+```
+
+## Set up
+
+1. Find the port. The radio's USB connection shows up as two serial ports.
+   CAT is the **Enhanced** one, usually `...-if00-port0`.
+
+   ```
+   rigconf ports
+   ```
+
+2. Create `~/.config/rigconf/config.toml`:
+
+   ```toml
+   default_rig = "dx10"
+
+   [rigs.dx10]
+   radio = "ftdx10"
+   port  = "/dev/serial/by-id/usb-Silicon_Labs_CP2105_Dual_USB_to_UART_Bridge_Controller_XXXXXXXX-if00-port0"
+   baud  = 38400        # must match the radio's CAT RATE menu
+
+   [rigs.991]
+   radio = "ft991a"
+   port  = "/dev/serial/by-id/..."
+   baud  = 38400
+
+   # optional per rig: timeout = 0.5, stopbits = 1, rts = false, dtr = false
+   ```
+
+   RTS and DTR are held low by default so opening the port can't key the
+   transmitter. If the radio's **CAT RTS** menu is ON, either turn it off or
+   set `rts = true`.
+
+3. Let rigconf find which menus your radio answers to (one-time, under a
+   minute):
+
+   ```
+   rigconf discover            # or: rigconf -r 991 discover
+   ```
+
+   This writes `~/.config/rigconf/<rig>/items.toml`, listing every setting
+   rigconf will read and write. Menu items appear as raw keys like
+   `EX030102`. Add labels from the CAT manual so diffs are readable, and
+   delete any line you never want rigconf to touch. Re-running `discover`
+   keeps your labels.
+
+Close WSJT-X, flrig or anything else holding the CAT port while rigconf
+runs.
+
+## Profiles
+
+A profile is a plain TOML file you can edit by hand:
+
+```toml
+[meta]
+rig = "dx10"
+radio = "ftdx10"
+saved = "2026-10-17T09:30:00-04:00"
+
+[settings]
+EX030101 = "1"  # tuner select
+PC = "100"      # RF power
+AC = "001"      # antenna tuner
+```
+
+- **`load` only writes keys that are in the file.** Trim a profile down to
+  just the settings that change between antennas, and loading it leaves
+  everything else alone.
+- **Frequency, mode and width are left out by default**, so switching
+  antennas doesn't retune the radio. Use `save --with-vfo` to include them.
+- **`--only` and `--exclude`** take comma-separated globs, on `save`,
+  `load` and `diff`. For example, `rigconf save tuner --only 'EX03*,AC,PC'`.
+- **Before writing, `load` snapshots the old value of everything it's about
+  to change** into `~/.local/state/rigconf/<rig>/snapshots/`. `undo`
+  restores the latest snapshot, and running it again flips back.
+- **Every write is read back.** Rejected or clamped values are reported,
+  and `load` exits non-zero.
+
+Other commands: `list`, `show NAME`, `load -n` (dry run), and
+`raw ID PC EX010101` for poking at the radio directly.
+
+## Development
+
+```
+python3 -m pytest
+```
+
+The tests drive the real CLI and serial code against a fake radio on a
+pseudo-terminal (`tests/fake_radio.py`).
