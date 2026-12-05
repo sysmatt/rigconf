@@ -92,11 +92,14 @@ def test_wrong_radio_refused(radio):
 def test_manual_labels_and_protected_menus(radio, capsys):
     # EX030108 is CAT RATE on the FTDX10: changing it mid-session would cut the link
     radio.state["EX030108"] = "3"
+    # groups 03 and 04 are documented; 05 isn't in the manual (like the real EX0601xx)
+    radio.state.update({"EX030101": "1", "EX040101": "K2XYZ", "EX050101": "0"})
     main(["discover"])
     items = store.load_items("dx10")
     assert items["EX010101"] == "AF TREBLE GAIN"
-    assert "EX030108" not in items
-    assert "EX030108" in capsys.readouterr().err
+    assert "EX030108" not in items and "EX050101" not in items
+    err = capsys.readouterr().err
+    assert "EX030108" in err and "EX050101" in err
 
     # even a hand-edited profile can't write it
     path = store.profile_path("dx10", "evil")

@@ -63,7 +63,9 @@ pipx install .            # or: pip install -e .
    rigconf will read and write. Menu items appear as raw keys like
    `EX030102`, labelled from Yaesu's CAT manual (`src/rigconf/menus.py`).
    Delete any line you never want rigconf to touch. Re-running `discover`
-   keeps your edited labels.
+   keeps your edited labels. Menu items the radio answers but the manual
+   doesn't list (newer firmware) are reported and left out; add one by hand
+   if you know what it is.
 
    A few menus are never written, even if a profile lists them: CAT RATE,
    CAT TOT and CAT RTS (changing them mid-session cuts the link), REF FREQ

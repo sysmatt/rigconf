@@ -145,9 +145,16 @@ def cmd_discover(args):
         menus = [k for k in menus if k not in radio.protected]
         if skipped:
             print(f"  left out (never written by rigconf): {', '.join(skipped)}", file=sys.stderr)
+        # Undocumented items could be anything (reset, calibration...), so they
+        # stay out of items.toml unless the user adds them by hand.
         unknown = [k for k in menus if k not in radio.menus]
+        menus = [k for k in menus if k in radio.menus]
         if unknown:
-            print(f"  not in the {radio.name} CAT manual (newer firmware?): {', '.join(unknown)}", file=sys.stderr)
+            print(
+                f"  left out, not in the {radio.name} CAT manual: {', '.join(unknown)}\n"
+                "  (add a line to items.toml by hand if you know what one is and want it)",
+                file=sys.stderr,
+            )
 
         core = []
         for c in radio.core:

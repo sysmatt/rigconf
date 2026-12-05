@@ -67,10 +67,11 @@ class Radio:
 #   REF FREQ ADJ                 -- reference oscillator calibration
 #   RESET, *VERSION, RADIO ID    -- a reset command / read-only values
 RADIOS = {
-    # EX P1 P2 P3 -- 2 digits each; manual: P1 01-05, P2 01-07, P3 01-23
+    # EX P1 P2 P3 -- 2 digits each; manual: P1 01-05 (table stops at 04), P2 01-07,
+    # P3 01-23. Firmware seen in the field also answers EX0601xx, so scan past it.
     "ftdx10": Radio(
         "FTDX10", frozenset({"0761"}),
-        (Level(2, 6, 2), Level(2, 9, 2), Level(2, 30, 3)),
+        (Level(2, 9, 2), Level(2, 9, 2), Level(2, 30, 3)),
         protected=frozenset({"EX030108", "EX030109", "EX030110", "EX030119"}),
         menus=MENUS["ftdx10"],
     ),
