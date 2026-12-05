@@ -1,13 +1,13 @@
 # rigconf
 
-Save and restore Yaesu transceiver settings as named profiles from the
-command line, over the radio's own USB CAT port.
+Capture Yaesu transceiver settings into named profiles, and apply them
+back, from the command line over the radio's own USB CAT port.
 
 ```
-rigconf save hexbeam        # radio -> ~/.config/rigconf/<rig>/profiles/hexbeam.toml
-rigconf load dipole         # profile -> radio (only what differs, verified)
+rigconf capture hexbeam     # radio -> ~/.config/rigconf/<rig>/profiles/hexbeam.toml
+rigconf apply dipole        # profile -> radio (only what differs, verified)
 rigconf diff hexbeam        # what's different right now?
-rigconf undo                # put back what the last load changed
+rigconf undo                # put back what the last apply changed
 ```
 
 Supported: **FTDX10**, **FT-991A** (and FT-991), **FT-891**. All three use
@@ -69,7 +69,7 @@ pipx install .            # or: pip install -e .
    CAT TOT and CAT RTS (changing them mid-session cuts the link), REF FREQ
    ADJ (calibration), and reset/version/ID items. Two core settings are
    adjusted so they round-trip: AGC AUTO-FAST/MID/SLOW (`GT0` 4/5/6) is
-   saved as AUTO (4), the only AUTO value CAT can set; and the tuner
+   stored as AUTO (4), the only AUTO value CAT can set; and the tuner
    (`AC`) is never written as "start tuning", since that transmits.
 
 Close WSJT-X, flrig or anything else holding the CAT port while rigconf
@@ -86,25 +86,25 @@ radio = "ftdx10"
 saved = "2026-10-17T09:30:00-04:00"
 
 [settings]
-EX030101 = "1"  # tuner select
+EX030105 = "1"  # TUNER SELECT
 PC = "100"      # RF power
 AC = "001"      # antenna tuner
 ```
 
-- **`load` only writes keys that are in the file.** Trim a profile down to
-  just the settings that change between antennas, and loading it leaves
+- **`apply` only writes keys that are in the file.** Trim a profile down to
+  just the settings that change between antennas, and applying it leaves
   everything else alone.
 - **Frequency, mode and width are left out by default**, so switching
-  antennas doesn't retune the radio. Use `save --with-vfo` to include them.
-- **`--only` and `--exclude`** take comma-separated globs, on `save`,
-  `load` and `diff`. For example, `rigconf save tuner --only 'EX03*,AC,PC'`.
-- **Before writing, `load` snapshots the old value of everything it's about
+  antennas doesn't retune the radio. Use `capture --with-vfo` to include them.
+- **`--only` and `--exclude`** take comma-separated globs, on `capture`,
+  `apply` and `diff`. For example, `rigconf capture tuner --only 'EX03*,AC,PC'`.
+- **Before writing, `apply` snapshots the old value of everything it's about
   to change** into `~/.local/state/rigconf/<rig>/snapshots/`. `undo`
   restores the latest snapshot, and running it again flips back.
 - **Every write is read back.** Rejected or clamped values are reported,
-  and `load` exits non-zero.
+  and `apply` exits non-zero.
 
-Other commands: `list`, `show NAME`, `load -n` (dry run), and
+Other commands: `list`, `show NAME`, `apply -n` (dry run), and
 `raw ID PC EX010101` for poking at the radio directly.
 
 ## Development

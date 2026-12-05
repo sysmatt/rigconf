@@ -171,7 +171,7 @@ def cmd_discover(args):
     print(f"{len(menus)} menu items + {len(core)} core settings -> {store.items_path(rig.name)}")
 
 
-def cmd_save(args):
+def cmd_capture(args):
     rig = resolve_rig(args)
     radio = radios.get(rig.radio)
     labels = store.load_items(rig.name)
@@ -188,12 +188,14 @@ def cmd_save(args):
     if args.note:
         meta["note"] = args.note
     store.write_settings(path, f"rigconf profile {args.name!r}", meta, values, labels)
-    print(f"saved {len(values)} settings -> {path}")
+    print(f"{radio.name} -> {path} ({len(values)} settings)")
 
 
-def apply(rig, settings, labels, dry_run=False, snapshot=True):
-    """Bring the radio to SETTINGS. Returns the number of failures."""
-    protected = radios.get(rig.radio).protected
+def apply(rig, settings, labels, source, dry_run=False, snapshot=True):
+    """Bring the radio to SETTINGS (read from SOURCE). Returns the number of failures."""
+    radio = radios.get(rig.radio)
+    print(f"{source} -> {radio.name}")
+    protected = radio.protected
     if refused := [k for k in settings if k in protected]:
         print(f"  never written by rigconf, skipped: {', '.join(refused)}", file=sys.stderr)
         settings = {k: v for k, v in settings.items() if k not in protected}
@@ -228,14 +230,15 @@ def apply(rig, settings, labels, dry_run=False, snapshot=True):
     return failures
 
 
-def cmd_load(args):
+def cmd_apply(args):
     rig = resolve_rig(args)
     labels = store.load_items(rig.name)
-    meta, settings = store.read_settings(store.profile_path(rig.name, args.name))
+    path = store.profile_path(rig.name, args.name)
+    meta, settings = store.read_settings(path)
     if meta.get("radio") not in (None, rig.radio) and not args.force:
         raise SystemExit(f"profile is for a {meta['radio']}, this rig is a {rig.radio} (use --force)")
     keys = select(settings, args.only, args.exclude)
-    return 1 if apply(rig, {k: settings[k] for k in keys}, labels, args.dry_run) else 0
+    return 1 if apply(rig, {k: settings[k] for k in keys}, labels, path, args.dry_run) else 0
 
 
 def cmd_undo(args):
@@ -243,9 +246,8 @@ def cmd_undo(args):
     snap = store.latest_snapshot(rig.name)
     if snap is None:
         raise SystemExit("no snapshots yet")
-    print(f"restoring {snap}")
     _, settings = store.read_settings(snap)
-    return 1 if apply(rig, settings, store.load_items(rig.name), args.dry_run) else 0
+    return 1 if apply(rig, settings, store.load_items(rig.name), snap, args.dry_run) else 0
 
 
 def cmd_diff(args):
@@ -294,7 +296,7 @@ def cmd_raw(args):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="rigconf", description="Save and restore Yaesu rig settings profiles over CAT.")
+    p = argparse.ArgumentParser(prog="rigconf", description="Capture Yaesu rig settings into profiles and apply them back, over CAT.")
     p.add_argument("-r", "--rig", help="rig name from config.toml")
     p.add_argument("--radio", choices=sorted(radios.RADIOS), help="override radio model")
     p.add_argument("--port", help="override serial port")
@@ -311,27 +313,27 @@ def main(argv=None):
     sp.add_argument("--force", action="store_true", help="scan even if the radio ID doesn't match")
     sp.set_defaults(fn=cmd_discover)
 
-    sp = sub.add_parser("save", help="save the radio's current settings as a profile")
+    sp = sub.add_parser("capture", help="radio -> profile: read the radio's settings into profile NAME")
     sp.add_argument("name")
     sp.add_argument("-f", "--force", action="store_true", help="overwrite an existing profile")
-    sp.add_argument("--with-vfo", action="store_true", help="also save frequency, mode and width")
+    sp.add_argument("--with-vfo", action="store_true", help="also capture frequency, mode and width")
     sp.add_argument("-m", "--note", help="free-text note stored in the profile")
     filters(sp)
-    sp.set_defaults(fn=cmd_save)
+    sp.set_defaults(fn=cmd_capture)
 
-    sp = sub.add_parser("load", help="write a profile to the radio (only changed settings)")
+    sp = sub.add_parser("apply", help="profile -> radio: write profile NAME to the radio (only what differs)")
     sp.add_argument("name")
     sp.add_argument("-n", "--dry-run", action="store_true", help="show what would change")
-    sp.add_argument("--force", action="store_true", help="load a profile saved from another model")
+    sp.add_argument("--force", action="store_true", help="apply a profile captured from another model")
     filters(sp)
-    sp.set_defaults(fn=cmd_load)
+    sp.set_defaults(fn=cmd_apply)
 
-    sp = sub.add_parser("diff", help="compare the radio against a profile")
+    sp = sub.add_parser("diff", help="compare the radio against profile NAME")
     sp.add_argument("name")
     filters(sp)
     sp.set_defaults(fn=cmd_diff)
 
-    sp = sub.add_parser("undo", help="restore the values changed by the last load")
+    sp = sub.add_parser("undo", help="put back the values changed by the last apply")
     sp.add_argument("-n", "--dry-run", action="store_true")
     sp.set_defaults(fn=cmd_undo)
 
@@ -339,7 +341,7 @@ def main(argv=None):
     sp.add_argument("name")
     sp.set_defaults(fn=cmd_show)
 
-    sub.add_parser("list", help="list saved profiles").set_defaults(fn=cmd_list)
+    sub.add_parser("list", help="list profiles").set_defaults(fn=cmd_list)
 
     sp = sub.add_parser("raw", help="send raw CAT commands, e.g. rigconf raw ID PC")
     sp.add_argument("commands", nargs="+")

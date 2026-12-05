@@ -103,7 +103,7 @@ def write_snapshot(rig, meta, settings, labels):
     d = snapshot_dir(rig)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     path = d / f"{stamp}.toml"
-    write_settings(path, "rigconf snapshot taken before a load", meta, settings, labels)
+    write_settings(path, "rigconf snapshot taken before an apply", meta, settings, labels)
     for old in sorted(d.glob("*.toml"))[:-KEEP_SNAPSHOTS]:
         old.unlink()
     return path
