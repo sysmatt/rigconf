@@ -1,9 +1,10 @@
 import argparse
 import fnmatch
+import os
 import sys
 from dataclasses import dataclass, field
 
-from . import radios, sections, store
+from . import detect, radios, sections, store
 from .cat import CatError, Rig, Unsupported
 
 
@@ -24,26 +25,63 @@ class RigConf:
         return radios.get(self.radio)
 
     def open(self):
+        # Two programs talking CAT on one port garble each other's replies.
+        if users := detect.port_users(self.port):
+            raise SystemExit(f"{self.port} is in use by {', '.join(users)}; close it first")
         return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr)
+
+
+def pick_rig_name(args, cfg):
+    """Which configured rig to use, or None for an ad-hoc rig given by --port."""
+    rigs = cfg.get("rigs", {})
+    if args.rig:
+        for name in rigs:
+            if name.lower() == args.rig.lower():
+                return name
+        if args.port:
+            return None
+        raise SystemExit(f"no rig named {args.rig!r} in {store.config_path()} (known: {', '.join(rigs) or 'none'})")
+    if args.port:
+        return next((n for n, r in rigs.items() if detect.same_port(r.get("port", ""), args.port)), None)
+    if cfg.get("default_rig"):
+        return cfg["default_rig"]
+    if len(rigs) == 1:
+        return next(iter(rigs))
+    if not rigs:
+        raise SystemExit("no rigs configured yet: run `rigconf setup`")
+    connected = [n for n, r in rigs.items() if os.path.exists(r.get("port", ""))]
+    if len(connected) == 1:
+        return connected[0]
+    if not connected:
+        raise SystemExit(f"none of your rigs is connected ({', '.join(rigs)}); is the radio on?")
+    raise SystemExit(f"{len(connected)} rigs connected: {', '.join(connected)}; pick one with -r")
 
 
 def resolve_rig(args):
     cfg = store.load_config()
-    rigs = cfg.get("rigs", {})
-    name = args.rig or cfg.get("default_rig") or (next(iter(rigs)) if len(rigs) == 1 else None)
-    if name is None and args.radio:
-        name = args.radio
-    if name is None:
-        raise SystemExit("no rig selected: pass --rig, or set default_rig in " f"{store.config_root() / 'config.toml'}")
-    settings = dict(rigs.get(name, {}))
+    name = pick_rig_name(args, cfg)
+    settings = dict(cfg.get("rigs", {}).get(name, {})) if name else {}
     settings.pop("sections", None)
-    for field in ("radio", "port", "baud"):
-        if getattr(args, field):
-            settings[field] = getattr(args, field)
-    missing = [f for f in ("radio", "port") if f not in settings]
-    if missing:
-        raise SystemExit(f"rig {name!r} has no {' or '.join(missing)} (config file or --{missing[0]})")
+    for key in ("radio", "port", "baud"):
+        if getattr(args, key):
+            settings[key] = getattr(args, key)
+    if "port" not in settings:
+        raise SystemExit(f"rig {name!r} has no port in {store.config_path()}")
+    if "radio" not in settings:
+        # Ask the radio what it is.
+        try:
+            found = detect.probe(settings["port"], [settings["baud"]] if "baud" in settings else detect.BAUDS)
+        except OSError as e:
+            raise SystemExit(f"serial error: {e}")
+        if found is None:
+            raise SystemExit(f"no radio answered on {settings['port']} (is it on, and is this its CAT port?)")
+        baud, rid = found
+        if rid not in detect.MODELS:
+            raise SystemExit(f"radio on {settings['port']} identifies as ID{rid}, which rigconf doesn't support")
+        settings.setdefault("baud", baud)
+        settings["radio"] = detect.MODELS[rid][0]
     radio = radios.get(settings["radio"])
+    name = name or args.rig or detect.default_name(settings["radio"])
     return RigConf(name=name, **settings, sections=sections.for_rig(radio, cfg, name))
 
 
@@ -87,13 +125,139 @@ def fmt_row(key, labels, *cols):
 def cmd_ports(args):
     from serial.tools import list_ports
 
-    for p in list_ports.comports():
-        print(f"{p.device:<16} {p.description}")
-    print("\nStable paths (use these in config.toml):")
-    import glob
+    rigs = store.load_config().get("rigs", {})
+    cat = detect.cat_ports()
+    print("Radio CAT ports:" if cat else f"No radio CAT ports under {detect.BY_ID} (is the radio on and plugged in?)")
+    for port in cat:
+        name = next((n for n, r in rigs.items() if detect.same_port(r.get("port", ""), port)), None)
+        users = detect.port_users(port)
+        note = f"in use by {', '.join(users)}" if users else ""
+        print(f"  {name or '(not set up)':<14} {port}  {note}".rstrip())
+    gone = [n for n, r in rigs.items() if not any(detect.same_port(r.get("port", ""), p) for p in cat)]
+    if gone:
+        print(f"Not connected: {', '.join(gone)}")
 
-    for path in sorted(glob.glob("/dev/serial/by-id/*")):
-        print(f"  {path}")
+    cat_devs = {os.path.realpath(p) for p in cat}
+    # Built-in serial ports with nothing attached show up as "n/a"; skip them.
+    other = [
+        p for p in list_ports.comports()
+        if os.path.realpath(p.device) not in cat_devs and p.description != "n/a"
+    ]
+    if other:
+        print("Other serial ports:")
+        for p in other:
+            print(f"  {p.device:<14} {p.description}")
+    if cat and not rigs:
+        print("Run `rigconf setup` to add these to config.toml.")
+
+
+def cmd_setup(args):
+    path = store.config_path()
+    cfg = store.load_config()
+    rigs = cfg.get("rigs", {})
+    text = path.read_text() if path.exists() else ""
+    ports = [args.port] if args.port else detect.cat_ports()
+    if not ports:
+        raise SystemExit(
+            f"no radio CAT ports found under {detect.BY_ID}.\n"
+            "Is the radio on and connected by USB? `rigconf ports` lists every serial port;\n"
+            "pass --port to probe a specific one."
+        )
+
+    found = []
+    for port in ports:
+        if users := detect.port_users(port):
+            print(f"  skipped {port}: in use by {', '.join(users)} (close it and re-run setup)")
+            continue
+        try:
+            result = detect.probe(port, [args.baud] if args.baud else detect.BAUDS)
+        except OSError as e:
+            print(f"  skipped {port}: can't open it ({e})")
+            continue
+        if result is None:
+            print(f"  skipped {port}: no answer at {', '.join(map(str, args.baud and [args.baud] or detect.BAUDS))} bps")
+        elif result[1] not in detect.MODELS:
+            print(f"  skipped {port}: radio identifies as ID{result[1]}, which rigconf doesn't support")
+        else:
+            found.append((port, *result))
+
+    rows, new, seen = [], [], set()
+    for port, baud, rid in found:
+        key = detect.MODELS[rid][0]
+        name = next((n for n, r in rigs.items() if detect.same_port(r.get("port", ""), port)), None)
+        if name is None:
+            new.append((port, baud, rid))
+            continue
+        seen.add(name)
+        status = "already set up"
+        if rigs[name].get("radio") != key:
+            status = f"config says radio = {rigs[name].get('radio')!r} but it's a {radios.get(key).name}; check config.toml"
+        old = rigs[name].get("baud", 38400)
+        if old != baud:
+            updated = store.set_rig_baud(text, name, baud)
+            if updated is None:
+                status = f"now answers at {baud} bps; update baud in config.toml by hand"
+            else:
+                text, status = updated, f"baud {old} -> {baud} (CAT RATE was changed on the radio)"
+        rows.append((name, key, baud, port, status))
+
+    # Name the new ones. Several of one model are named after their USB serial
+    # numbers, so a name always means the same physical radio.
+    taken = {n.lower() for n in rigs}
+    renamed = {}
+    for port, baud, rid in new:
+        key, base = detect.MODELS[rid]
+        twins = [p for p, _, r in new if detect.MODELS[r][1] == base]
+        name = base
+        if len(twins) > 1 or base in taken:
+            name = f"{base}-{(detect.usb_serial(port) or 'x')[-4:].lower()}"
+            n = 2
+            while name in taken:
+                name, n = f"{base}-{(detect.usb_serial(port) or 'x')[-4:].lower()}-{n}", n + 1
+            renamed.setdefault(radios.get(key).name, []).append(name)
+        taken.add(name)
+        text = store.add_rig(text, name, key, port, baud)
+        rows.append((name, key, baud, port, "new"))
+
+    if rows:
+        print(f"Found {len(rows)} radio{'s' if len(rows) > 1 else ''}:")
+        for name, key, baud, port, status in rows:
+            where = f"USB {detect.usb_serial(port)}" if detect.usb_serial(port) else port
+            print(f"  {name:<14} {radios.get(key).name:<8} {baud:>5} bps  {where:<14} {status}")
+    else:
+        print("No supported radios found.")
+    gone = [n for n in rigs if n not in seen]
+    if gone:
+        print(f"Not connected (kept in config): {', '.join(gone)}")
+
+    if path.exists() and text == path.read_text():
+        print(f"{path} is up to date.")
+    elif rows:
+        store.save_config_text(text)
+        print(f"Wrote {path}")
+
+    for model, names in renamed.items():
+        print(
+            f"\nMore than one {model}, so they're named after their USB serial numbers: {', '.join(names)}.\n"
+            f"Rename them in {path} to something more meaningful (before running discover)."
+        )
+
+    todo = [name for name, *_, status in rows if status == "new"]
+    if not todo:
+        return 0
+    if args.yes:
+        go = True
+    elif sys.stdin.isatty():
+        go = input(f"\nRun discover for {', '.join(todo)} now? [Y/n] ").strip().lower() in ("", "y", "yes")
+    else:
+        go = False
+    if not go:
+        print("\nNext: " + "; ".join(f"rigconf -r {n} discover" for n in todo))
+        return 0
+    for name in todo:
+        print(f"\n== {name} ==")
+        cmd_discover(argparse.Namespace(rig=name, radio=None, port=None, baud=None, force=False))
+    return 0
 
 
 def cmd_discover(args):
@@ -355,8 +519,8 @@ def cmd_raw(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="rigconf", description="Capture Yaesu rig settings into profiles and apply them back, over CAT.")
-    p.add_argument("-r", "--rig", help="rig name from config.toml")
-    p.add_argument("--radio", choices=sorted(radios.RADIOS), help="override radio model")
+    p.add_argument("-r", "--rig", help="rig name from config.toml (default: the only connected rig)")
+    p.add_argument("--radio", choices=sorted(radios.RADIOS), help="override radio model (default: ask the radio)")
     p.add_argument("--port", help="override serial port")
     p.add_argument("--baud", type=int, help="override baud rate (must match the radio's CAT RATE menu)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -365,7 +529,11 @@ def main(argv=None):
         sp.add_argument("--only", action="append", default=[], metavar="GLOB", help="only these keys or @sections, e.g. '@ssb,EX0303*,PC'")
         sp.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip these keys or @sections")
 
-    sub.add_parser("ports", help="list serial ports").set_defaults(fn=cmd_ports)
+    sub.add_parser("ports", help="list radio CAT ports and which rig is on each").set_defaults(fn=cmd_ports)
+
+    sp = sub.add_parser("setup", help="find connected radios and add them to config.toml")
+    sp.add_argument("-y", "--yes", action="store_true", help="run discover for new rigs without asking")
+    sp.set_defaults(fn=cmd_setup)
 
     sp = sub.add_parser("discover", help="scan the radio for readable menu items (run once per rig)")
     sp.add_argument("--force", action="store_true", help="scan even if the radio ID doesn't match")

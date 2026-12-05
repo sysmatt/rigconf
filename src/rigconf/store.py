@@ -11,6 +11,7 @@ Layout (RIGCONF_HOME overrides both roots, handy for testing):
 import datetime
 import json
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -29,12 +30,68 @@ def state_root():
     return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rigconf"
 
 
+def config_path():
+    return config_root() / "config.toml"
+
+
 def load_config():
-    path = config_root() / "config.toml"
+    path = config_path()
     if not path.exists():
         return {}
     with path.open("rb") as f:
         return tomllib.load(f)
+
+
+# `rigconf setup` edits config.toml as text, so the user's comments, ordering
+# and sections survive. It only ever appends a [rigs.NAME] table or changes the
+# baud line inside one.
+
+CONFIG_HEADER = """\
+# rigconf configuration. `rigconf setup` adds the radios it finds; edit freely.
+#
+# Rig names are what you pass to -r. Rename one to something more meaningful
+# if you like: do it before running `rigconf discover` on it, or also rename
+# its folder next to this file. Without -r, rigconf uses the only connected rig.
+"""
+
+
+def _rig_header(name):
+    return re.compile(rf'^\[\s*rigs\s*\.\s*(?:"{re.escape(name)}"|{re.escape(name)})\s*\]\s*$', re.M)
+
+
+def add_rig(text, name, radio, port, baud):
+    if not text.strip():
+        text = CONFIG_HEADER
+    block = (
+        f"[rigs.{name}]\n"
+        f'radio = "{radio}"\n'
+        f"port  = {_q(port)}\n"
+        f"baud  = {baud:<6}  # found by setup; matches the radio's CAT RATE menu\n"
+    )
+    return text.rstrip("\n") + "\n\n" + block
+
+
+def set_rig_baud(text, name, baud):
+    """Change the baud line in [rigs.NAME]; None if the table can't be found."""
+    m = _rig_header(name).search(text)
+    if not m:
+        return None
+    end = re.compile(r"^\s*\[", re.M).search(text, m.end())
+    end = end.start() if end else len(text)
+    body = text[m.end() : end]
+    new, n = re.subn(r"^(\s*baud\s*=\s*)\d+", rf"\g<1>{baud}", body, count=1, flags=re.M)
+    if not n:
+        new = f"\nbaud = {baud}" + body
+    return text[: m.end()] + new + text[end:]
+
+
+def save_config_text(text):
+    tomllib.loads(text)  # never write a config we couldn't read back
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def now():

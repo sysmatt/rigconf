@@ -23,27 +23,45 @@ pipx install .            # or: pip install -e .
 
 ## Set up
 
-1. Find the port. The radio's USB connection shows up as two serial ports.
-   CAT is the **Enhanced** one, usually `...-if00-port0`.
+1. Turn the radios on, connect them by USB, and let rigconf find them:
 
    ```
-   rigconf ports
+   rigconf setup
    ```
 
-2. Create `~/.config/rigconf/config.toml`:
+   ```
+   Found 2 radios:
+     ft-dx10        FTDX10   38400 bps  USB 01A2B3C4   new
+     ft-891         FT-891   38400 bps  USB 05E6F7A8   new
+   Wrote ~/.config/rigconf/config.toml
+   Run discover for ft-dx10, ft-891 now? [Y/n]
+   ```
+
+   It looks for each radio's CAT port (`/dev/serial/by-id/...-if00-port0`),
+   asks it `ID;` at each CAT RATE until it answers, and adds a
+   `[rigs.<name>]` table to `config.toml`. It never changes the radio's baud
+   rate; it uses whatever the radio is set to.
+
+   - **Names** default to the model: `ft-dx10`, `ft-991a`, `ft-891`. If
+     there's more than one of a model, they're named after their USB serial
+     numbers (`ft-891-c3f5`); rename them in `config.toml` to something
+     meaningful, before running discover.
+   - **Re-run it any time.** Known radios are recognised by their USB
+     serial number, whatever socket they're in; your edits to `config.toml`
+     are kept; new radios are added; radios that aren't plugged in stay in
+     the config. If a radio's CAT RATE changed, `baud` is updated.
+   - **Choosing a rig:** `-r NAME` (any case). Without it, rigconf uses the
+     only connected rig, and asks you to pick if several are connected.
+   - `rigconf ports` shows which rig is on which port, and what else has a
+     port open.
+
+   `config.toml` can also be written by hand:
 
    ```toml
-   default_rig = "dx10"
-
-   [rigs.dx10]
-   radio = "ftdx10"
+   [rigs.ft-dx10]
+   radio = "ftdx10"     # ftdx10, ft991a or ft891
    port  = "/dev/serial/by-id/usb-Silicon_Labs_CP2105_Dual_USB_to_UART_Bridge_Controller_XXXXXXXX-if00-port0"
    baud  = 38400        # must match the radio's CAT RATE menu
-
-   [rigs.991]
-   radio = "ft991a"
-   port  = "/dev/serial/by-id/..."
-   baud  = 38400
 
    # optional per rig: timeout = 0.5, stopbits = 1, rts = false, dtr = false
    ```
@@ -52,11 +70,11 @@ pipx install .            # or: pip install -e .
    transmitter. If the radio's **CAT RTS** menu is ON, either turn it off or
    set `rts = true`.
 
-3. Let rigconf find which menus your radio answers to (one-time, under a
-   minute):
+2. Let rigconf find which menus your radio answers to (one-time, under a
+   minute; `setup` offers to do this for new rigs):
 
    ```
-   rigconf discover            # or: rigconf -r 991 discover
+   rigconf discover            # or: rigconf -r ft-991a discover
    ```
 
    This writes `~/.config/rigconf/<rig>/items.toml`, listing every setting
@@ -75,7 +93,7 @@ pipx install .            # or: pip install -e .
    (`AC`) is never written as "start tuning", since that transmits.
 
 Close WSJT-X, flrig or anything else holding the CAT port while rigconf
-runs.
+runs; rigconf checks, and tells you which program has it open.
 
 ## Profiles
 
@@ -85,7 +103,7 @@ that selects it:
 
 ```toml
 [meta]
-rig = "dx10"
+rig = "ft-dx10"
 radio = "ftdx10"
 saved = "2026-10-17T09:30:00-04:00"
 note = "hexbeam via tuner"
@@ -143,7 +161,7 @@ other sections, globs and plain keys:
 [sections]
 antenna = ["@tuner", "@power"]
 
-[rigs.dx10.sections]
+[rigs.ft-dx10.sections]
 digital = ["@data", "@tx-audio", "MG"]
 ```
 

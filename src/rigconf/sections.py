@@ -7,7 +7,7 @@ config.toml, either for every rig or for one:
     [sections]
     antenna = ["@tuner", "@power"]
 
-    [rigs.dx10.sections]
+    [rigs.ft-dx10.sections]
     digital = ["@data", "MG", "EX0303*"]
 
 A user section may refer to other sections, and replaces a built-in one of
