@@ -6,6 +6,8 @@ The menu catalog in menus.py (from Yaesu's CAT manuals) supplies labels, but
 actually answers, so items added by newer firmware are picked up too.
 """
 
+import fnmatch
+import re
 from dataclasses import dataclass, field
 
 from .menus import MENUS
@@ -40,6 +42,62 @@ NEWCAT_CORE = [
 
 
 @dataclass(frozen=True)
+class Group:
+    """A block of menu items, as the radio's own menu tree groups them."""
+
+    section: str  # built-in section name, used as @name on the command line
+    title: str  # heading written into TOML files
+    patterns: tuple  # key globs
+
+
+def keys(lo, hi):
+    """Exact keys for a flat 3-digit menu range (the FT-991A has no menu tree)."""
+    return tuple(f"EX{n:03d}" for n in range(lo, hi + 1))
+
+
+# Sections that mean the same thing on every radio. Mode/menu sections come
+# from each radio's Group list; these cut across the menu tree.
+SECTION_HELP = {
+    "ssb": "SSB mode menu",
+    "am": "AM mode menu",
+    "fm": "FM mode menu",
+    "data": "DATA/PSK mode menu",
+    "rtty": "RTTY mode menu",
+    "cw": "CW mode menu",
+    "keyer": "CW keyer and memories",
+    "agc": "AGC mode and per-mode AGC delays",
+    "dvs": "voice memory (DVS) levels",
+    "general": "general operation menu",
+    "rx-dsp": "RX DSP menu (contour, APF, notch width)",
+    "tx-audio": "TX audio / parametric EQ",
+    "tx": "TX general menu + RF power, mic gain, processor, VOX",
+    "tuning": "dial and channel steps",
+    "display": "display and scope",
+    "rx": "RX front panel: preamp, attenuator, RF gain, AGC, NB, NR, notch",
+    "tuner": "antenna tuner on/off and TUNER SELECT",
+    "power": "RF power and per-band max power",
+    "vfo": "frequency, mode, width (only captured with --with-vfo)",
+}
+
+CORE_SECTIONS = {
+    "vfo": ("MD0", "FA", "SH0", "NA0"),
+    "rx": ("PA0", "RA0", "RG0", "GT0", "NB0", "NR0", "BC0"),
+    "tx": ("PC", "MG", "PR0", "VX"),
+    "agc": ("GT0",),
+    "tuner": ("AC",),
+    "power": ("PC",),
+}
+
+# Cross-cutting sections picked out of the menu by label, so they stay right
+# on every radio without hand-maintained addresses.
+LABEL_SECTIONS = {
+    "agc": r"\bAGC\b",
+    "tuner": r"^TUNER SELECT$",
+    "power": r"\bPWR$|MAX POWER",
+}
+
+
+@dataclass(frozen=True)
 class Level:
     digits: int
     max: int
@@ -53,10 +111,37 @@ class Radio:
     menu_levels: tuple
     protected: frozenset = frozenset()  # EX items rigconf must never write
     menus: dict = field(default_factory=dict, compare=False)  # EX key -> (label, digits)
+    groups: tuple = ()  # Group, in menu order
     core: tuple = tuple(NEWCAT_CORE)
 
     def labels(self):
         return {k: label for k, (label, _) in self.menus.items()}
+
+    def group(self, key):
+        return next((g for g in self.groups if any(fnmatch.fnmatchcase(key, p) for p in g.patterns)), None)
+
+    def heading(self, key):
+        """Heading for KEY's block in a TOML file."""
+        core = {c.key: c for c in self.core}
+        if key in core:
+            if core[key].vfo:
+                return "Frequency / mode / width  (@vfo)"
+            return "Front panel  (@rx, @tx, @tuner, @power)"
+        if g := self.group(key):
+            return f"{g.title}  (@{g.section})"
+        return "Menu items not in the CAT manual"
+
+    def sections(self):
+        """Built-in sections: name -> (description, key patterns)."""
+        out = {}
+        for g in self.groups:
+            out.setdefault(g.section, []).extend(g.patterns)
+        for name, core_keys in CORE_SECTIONS.items():
+            out.setdefault(name, []).extend(core_keys)
+        for name, rx in LABEL_SECTIONS.items():
+            hits = [k for k, (label, _) in self.menus.items() if re.search(rx, label)]
+            out.setdefault(name, []).extend(k for k in hits if k not in out[name])
+        return {name: (SECTION_HELP.get(name, ""), tuple(pats)) for name, pats in out.items()}
 
     def menu_key(self, parts):
         return "EX" + "".join(f"{p:0{lv.digits}d}" for p, lv in zip(parts, self.menu_levels))
@@ -74,6 +159,27 @@ RADIOS = {
         (Level(2, 9, 2), Level(2, 9, 2), Level(2, 30, 3)),
         protected=frozenset({"EX030108", "EX030109", "EX030110", "EX030119"}),
         menus=MENUS["ftdx10"],
+        # Same tree as the radio's MENU screen: EX P1 P2 = menu > sub-menu.
+        groups=(
+            Group("ssb", "RADIO SETTING > MODE SSB", ("EX0101*",)),
+            Group("am", "RADIO SETTING > MODE AM", ("EX0102*",)),
+            Group("fm", "RADIO SETTING > MODE FM", ("EX0103*",)),
+            Group("data", "RADIO SETTING > MODE PSK/DATA", ("EX0104*",)),
+            Group("rtty", "RADIO SETTING > MODE RTTY", ("EX0105*",)),
+            Group("data", "RADIO SETTING > ENC/DEC PSK", ("EX0106*",)),
+            Group("rtty", "RADIO SETTING > ENC/DEC RTTY", ("EX0107*",)),
+            Group("cw", "CW SETTING > MODE CW", ("EX0201*",)),
+            Group("keyer", "CW SETTING > KEYER", ("EX0202*",)),
+            Group("cw", "CW SETTING > DECODE CW", ("EX0203*",)),
+            Group("general", "OPERATION SETTING > GENERAL", ("EX0301*",)),
+            Group("rx-dsp", "OPERATION SETTING > RX-DSP", ("EX0302*",)),
+            Group("tx-audio", "OPERATION SETTING > TX AUDIO", ("EX0303*",)),
+            Group("tx", "OPERATION SETTING > TX GENERAL", ("EX0304*",)),
+            Group("tuning", "OPERATION SETTING > TUNING", ("EX0305*",)),
+            Group("display", "DISPLAY SETTING > DISPLAY", ("EX0401*",)),
+            Group("display", "DISPLAY SETTING > SCOPE", ("EX0402*",)),
+            Group("display", "DISPLAY SETTING > EXT-MONITOR", ("EX0403*",)),
+        ),
     ),
     # EX P1 -- 3 digits; manual: 001-153 (087 RADIO ID has no value)
     "ft991a": Radio(
@@ -81,6 +187,26 @@ RADIOS = {
         (Level(3, 170, 5),),
         protected=frozenset({"EX031", "EX032", "EX033", "EX039", "EX087"}),
         menus=MENUS["ft991a"],
+        # The FT-991A menu is one flat list; these blocks (and their titles) are
+        # rigconf's, following the order the items come in.
+        groups=(
+            Group("agc", "AGC", keys(1, 3)),
+            Group("display", "DISPLAY", keys(4, 9)),
+            Group("dvs", "DVS", keys(10, 11)),
+            Group("keyer", "KEYER", keys(12, 22)),
+            Group("general", "GENERAL", keys(23, 40)),
+            Group("am", "MODE AM", keys(41, 49)),
+            Group("cw", "MODE CW", keys(50, 61)),
+            Group("data", "MODE DATA", keys(62, 73)),
+            Group("fm", "MODE FM / C4FM", keys(74, 91)),
+            Group("rtty", "MODE RTTY", keys(92, 101)),
+            Group("ssb", "MODE SSB", keys(102, 110)),
+            Group("rx-dsp", "RX DSP", keys(111, 114)),
+            Group("display", "SCOPE", keys(115, 118)),
+            Group("tx-audio", "TX AUDIO", keys(119, 136)),
+            Group("tx", "TX GENERAL", keys(137, 149)),
+            Group("general", "WIRES-X", keys(150, 153)),
+        ),
     ),
     # EX P1 P2 -- 2 digits each; manual: 0101-1803
     "ft891": Radio(
@@ -88,6 +214,25 @@ RADIOS = {
         (Level(2, 20, 2), Level(2, 30, 3)),
         protected=frozenset({"EX0506", "EX0507", "EX0508", "EX0517", "EX1701", "EX1801", "EX1802", "EX1803"}),
         menus=MENUS["ft891"],
+        # EX P1 = the radio's menu group.
+        groups=(
+            Group("agc", "AGC", ("EX01*",)),
+            Group("display", "DISPLAY", ("EX02*",)),
+            Group("dvs", "DVS", ("EX03*",)),
+            Group("keyer", "KEYER", ("EX04*",)),
+            Group("general", "GENERAL", ("EX05*",)),
+            Group("am", "MODE AM", ("EX06*",)),
+            Group("cw", "MODE CW", ("EX07*",)),
+            Group("data", "MODE DAT", ("EX08*",)),
+            Group("fm", "MODE FM", ("EX09*",)),
+            Group("rtty", "MODE RTTY", ("EX10*",)),
+            Group("ssb", "MODE SSB", ("EX11*",)),
+            Group("rx-dsp", "RX DSP", ("EX12*",)),
+            Group("display", "SCOPE", ("EX13*",)),
+            Group("tuning", "TUNING", ("EX14*",)),
+            Group("tx-audio", "TX AUDIO", ("EX15*",)),
+            Group("tx", "TX GNRL", ("EX16*",)),
+        ),
     ),
 }
 

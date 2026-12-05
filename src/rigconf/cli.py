@@ -1,9 +1,9 @@
 import argparse
 import fnmatch
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from . import radios, store
+from . import radios, sections, store
 from .cat import CatError, Rig, Unsupported
 
 
@@ -17,6 +17,11 @@ class RigConf:
     stopbits: int = 1
     rts: bool = False
     dtr: bool = False
+    sections: dict = field(default_factory=dict)  # name -> (description, patterns)
+
+    @property
+    def model(self):
+        return radios.get(self.radio)
 
     def open(self):
         return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr)
@@ -31,14 +36,15 @@ def resolve_rig(args):
     if name is None:
         raise SystemExit("no rig selected: pass --rig, or set default_rig in " f"{store.config_root() / 'config.toml'}")
     settings = dict(rigs.get(name, {}))
+    settings.pop("sections", None)
     for field in ("radio", "port", "baud"):
         if getattr(args, field):
             settings[field] = getattr(args, field)
     missing = [f for f in ("radio", "port") if f not in settings]
     if missing:
         raise SystemExit(f"rig {name!r} has no {' or '.join(missing)} (config file or --{missing[0]})")
-    radios.get(settings["radio"])
-    return RigConf(name=name, **settings)
+    radio = radios.get(settings["radio"])
+    return RigConf(name=name, **settings, sections=sections.for_rig(radio, cfg, name))
 
 
 def progress(i, total, what):
@@ -46,12 +52,16 @@ def progress(i, total, what):
         print(f"\r{what} {i}/{total}", end="" if i < total else "\n", file=sys.stderr, flush=True)
 
 
-def select(keys, only, exclude):
+def select(keys, only, exclude, secs):
+    """Keys matching --only and not --exclude (globs or @sections)."""
+
     def match(key, patterns):
         return any(fnmatch.fnmatchcase(key, p) for p in patterns)
 
-    only = [p for s in only for p in s.split(",")]
-    exclude = [p for s in exclude for p in s.split(",")]
+    def patterns(args):
+        return sections.expand([p.strip() for a in args for p in a.split(",") if p.strip()], secs)
+
+    only, exclude = patterns(only), patterns(exclude)
     return [k for k in keys if (not only or match(k, only)) and not match(k, exclude)]
 
 
@@ -88,7 +98,7 @@ def cmd_ports(args):
 
 def cmd_discover(args):
     rig = resolve_rig(args)
-    radio = radios.get(rig.radio)
+    radio = rig.model
     try:
         old_labels = store.load_items(rig.name)
     except SystemExit:
@@ -169,18 +179,22 @@ def cmd_discover(args):
     items.update({c.key: old_labels.get(c.key) or c.label for c in core})
     store.write_settings(
         store.items_path(rig.name),
-        "Settings rigconf knows how to read/write on this rig, in restore order.\n"
-        "Labels come from the CAT manual; edit them freely. Delete a line to stop\n"
-        "rigconf touching that setting. Re-running discover keeps your labels.",
+        f"Every setting rigconf reads and writes on {rig.name} ({radio.name}), in the order\n"
+        "they are applied. Each line is  KEY = \"label\" .\n"
+        "\n"
+        "Labels are the radio's menu names from the CAT manual; edit them freely.\n"
+        "Delete a line and rigconf won't touch that setting again. Re-running\n"
+        "`rigconf discover` keeps your labels.",
         {"rig": rig.name, "radio": rig.radio, "id": rid, "discovered": store.now()},
         items,
+        heading=radio.heading,
     )
     print(f"{len(menus)} menu items + {len(core)} core settings -> {store.items_path(rig.name)}")
 
 
 def cmd_capture(args):
     rig = resolve_rig(args)
-    radio = radios.get(rig.radio)
+    radio = rig.model
     labels = store.load_items(rig.name)
     path = store.profile_path(rig.name, args.name)
     if path.exists() and not args.force:
@@ -188,19 +202,31 @@ def cmd_capture(args):
 
     vfo = {c.key for c in radio.core if c.vfo}
     keys = [k for k in labels if args.with_vfo or k not in vfo]
-    keys = select(keys, args.only, args.exclude)
+    keys = select(keys, args.only, args.exclude, rig.sections)
     with rig.open() as r:
         values = read_all(r, keys)
     meta = {"rig": rig.name, "radio": rig.radio, "saved": store.now()}
     if args.note:
         meta["note"] = args.note
-    store.write_settings(path, f"rigconf profile {args.name!r}", meta, values, labels)
+    store.write_settings(
+        path,
+        f"rigconf profile {args.name!r} for {rig.name} ({radio.name}).\n"
+        "\n"
+        f"`rigconf apply {args.name}` writes these values to the radio, changing only\n"
+        "the ones that differ. Delete any line, or a whole block, that this profile\n"
+        "shouldn't touch. After each value is the radio's menu name; each block's\n"
+        "heading names the menu and the @section that selects it with --only.",
+        meta,
+        values,
+        labels,
+        heading=radio.heading,
+    )
     print(f"{radio.name} -> {path} ({len(values)} settings)")
 
 
 def apply(rig, settings, labels, source, dry_run=False, snapshot=True):
     """Bring the radio to SETTINGS (read from SOURCE). Returns the number of failures."""
-    radio = radios.get(rig.radio)
+    radio = rig.model
     print(f"{source} -> {radio.name}")
     protected = radio.protected
     if refused := [k for k in settings if k in protected]:
@@ -220,7 +246,7 @@ def apply(rig, settings, labels, source, dry_run=False, snapshot=True):
             return 0
         if snapshot:
             meta = {"rig": rig.name, "radio": rig.radio, "saved": store.now()}
-            snap = store.write_snapshot(rig.name, meta, {k: current[k] for k in changes}, labels)
+            snap = store.write_snapshot(rig.name, meta, {k: current[k] for k in changes}, labels, radio.heading)
             print(f"snapshot of previous values: {snap}")
 
         failures = 0
@@ -244,7 +270,7 @@ def cmd_apply(args):
     meta, settings = store.read_settings(path)
     if meta.get("radio") not in (None, rig.radio) and not args.force:
         raise SystemExit(f"profile is for a {meta['radio']}, this rig is a {rig.radio} (use --force)")
-    keys = select(settings, args.only, args.exclude)
+    keys = select(settings, args.only, args.exclude, rig.sections)
     return 1 if apply(rig, {k: settings[k] for k in keys}, labels, path, args.dry_run) else 0
 
 
@@ -261,7 +287,7 @@ def cmd_diff(args):
     rig = resolve_rig(args)
     labels = store.load_items(rig.name)
     _, settings = store.read_settings(store.profile_path(rig.name, args.name))
-    keys = select(settings, args.only, args.exclude)
+    keys = select(settings, args.only, args.exclude, rig.sections)
     with rig.open() as r:
         current = read_all(r, keys)
     diffs = [k for k in keys if k in current and current[k] != settings[k]]
@@ -294,6 +320,31 @@ def cmd_list(args):
         print(f"{path.stem:<20} {len(settings):>4} settings  {meta.get('saved', '')}{note}")
 
 
+def cmd_sections(args):
+    rig = resolve_rig(args)
+    radio = rig.model
+    try:
+        known = list(store.load_items(rig.name))
+    except SystemExit:
+        known = list(radio.menus) + [c.key for c in radio.core]
+    labels = {**radio.labels(), **{c.key: c.label for c in radio.core}}
+
+    if args.name:
+        name = args.name.lstrip("@")
+        keys = select(known, [f"@{name}"], [], rig.sections)
+        print(f"@{name}: {rig.sections[name][0]}")
+        for k in keys:
+            print(f"  {k:<10} {labels.get(k, '')}")
+        return 0
+
+    print(f"Sections for {rig.name} ({radio.name}); use with --only / --exclude, e.g. --only @ssb,@tuner")
+    for name, (desc, _) in rig.sections.items():
+        n = len(select(known, [f"@{name}"], [], rig.sections))
+        print(f"  @{name:<10} {n:>3}  {desc}")
+    print("`rigconf sections NAME` lists a section's settings.")
+    return 0
+
+
 def cmd_raw(args):
     rig = resolve_rig(args)
     with rig.open() as r:
@@ -311,8 +362,8 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def filters(sp):
-        sp.add_argument("--only", action="append", default=[], metavar="GLOB", help="only these keys, e.g. 'EX03*,PC'")
-        sp.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip these keys")
+        sp.add_argument("--only", action="append", default=[], metavar="GLOB", help="only these keys or @sections, e.g. '@ssb,EX0303*,PC'")
+        sp.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip these keys or @sections")
 
     sub.add_parser("ports", help="list serial ports").set_defaults(fn=cmd_ports)
 
@@ -349,6 +400,10 @@ def main(argv=None):
     sp.set_defaults(fn=cmd_show)
 
     sub.add_parser("list", help="list profiles").set_defaults(fn=cmd_list)
+
+    sp = sub.add_parser("sections", help="list named groups of settings (@ssb, @tuner, ...) for --only/--exclude")
+    sp.add_argument("name", nargs="?", help="show the settings in this section")
+    sp.set_defaults(fn=cmd_sections)
 
     sp = sub.add_parser("raw", help="send raw CAT commands, e.g. rigconf raw ID PC")
     sp.add_argument("commands", nargs="+")

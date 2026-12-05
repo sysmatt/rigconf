@@ -125,3 +125,49 @@ def test_agc_auto_variants_and_tuner_never_tunes(radio):
     radio.writes.clear()
     main(["apply", "a"])
     assert radio.writes == [("AC", "001")]
+
+
+def test_builtin_and_user_sections(radio, tmp_path, capsys):
+    # TUNER SELECT plus a TX AUDIO item, so @tuner and @tx-audio have something to find
+    radio.state.update({"EX030101": "1", "EX030105": "1", "EX030301": "05"})
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        cfg.read_text().replace('default_rig = "dx10"\n', 'default_rig = "dx10"\n[sections]\nantenna = ["@tuner", "PC"]\n')
+        + '[rigs.dx10.sections]\nloop = "@antenna, EX0303*"\n'
+    )
+    main(["discover"])
+
+    main(["capture", "tuner", "--only", "@tuner"])
+    _, saved = store.read_settings(store.profile_path("dx10", "tuner"))
+    assert set(saved) == {"AC", "EX030105"}
+
+    main(["capture", "loop", "--only", "@loop"])
+    _, saved = store.read_settings(store.profile_path("dx10", "loop"))
+    assert set(saved) == {"AC", "EX030105", "PC", "EX030301"}
+
+    main(["capture", "notx", "--exclude", "@tx,@tuner,@rx"])
+    _, saved = store.read_settings(store.profile_path("dx10", "notx"))
+    assert "PC" not in saved and "AC" not in saved and "PA0" not in saved and "EX010101" in saved
+
+    with pytest.raises(SystemExit, match="unknown section @nope"):
+        main(["capture", "x", "--only", "@nope"])
+
+    capsys.readouterr()
+    assert main(["sections"]) == 0
+    out = capsys.readouterr().out
+    assert "@ssb" in out and "@antenna" in out and "@loop" in out
+    assert main(["sections", "tuner"]) == 0
+    assert "EX030105   TUNER SELECT" in capsys.readouterr().out
+
+
+def test_profile_file_is_readable(radio):
+    radio.state.update({"EX030105": "1"})
+    main(["discover"])
+    main(["capture", "a", "-m", "hexbeam, tuner on"])
+    text = store.profile_path("dx10", "a").read_text()
+    assert "# --- RADIO SETTING > MODE SSB  (@ssb) ---" in text
+    assert "# --- OPERATION SETTING > GENERAL  (@general) ---" in text
+    assert "# --- Front panel  (@rx, @tx, @tuner, @power) ---" in text
+    assert '# TUNER SELECT' in text and '# RF power' in text
+    meta, settings = store.read_settings(store.profile_path("dx10", "a"))  # still valid TOML
+    assert meta["note"] == "hexbeam, tuner on" and settings["EX030105"] == "1"

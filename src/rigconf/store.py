@@ -46,17 +46,26 @@ def _q(s):
     return json.dumps(s, ensure_ascii=False)
 
 
-def write_settings(path, header, meta, settings, labels=None):
-    """Write a [meta] + [settings] TOML file, with labels as trailing comments."""
+def write_settings(path, header, meta, settings, labels=None, heading=None):
+    """Write a [meta] + [settings] TOML file meant to be read and edited by hand.
+
+    Each value gets its label as a trailing comment, and HEADING(key), if
+    given, splits the settings into commented blocks (one per radio menu).
+    """
     labels = labels or {}
-    lines = [f"# {line}" for line in header.splitlines()]
+    lines = [f"# {line}".rstrip() for line in header.splitlines()]
     lines += ["", "[meta]"]
     lines += [f"{k} = {_q(v)}" for k, v in meta.items()]
     lines += ["", "[settings]"]
+    width = max((len(f"{k} = {_q(v)}") for k, v in settings.items()), default=0)
+    current = None
     for key, value in settings.items():
+        if heading and (title := heading(key)) != current:
+            current = title
+            lines += ["", f"# --- {title} ---"]
         line = f"{key} = {_q(value)}"
         if label := labels.get(key):
-            line += f"  # {label}"
+            line = f"{line:<{width}}  # {label}"
         lines.append(line)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -99,11 +108,18 @@ def snapshot_dir(rig):
     return state_root() / rig / "snapshots"
 
 
-def write_snapshot(rig, meta, settings, labels):
+def write_snapshot(rig, meta, settings, labels, heading=None):
     d = snapshot_dir(rig)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     path = d / f"{stamp}.toml"
-    write_settings(path, "rigconf snapshot taken before an apply", meta, settings, labels)
+    write_settings(
+        path,
+        "Values the radio had before an apply. `rigconf undo` writes them back.",
+        meta,
+        settings,
+        labels,
+        heading,
+    )
     for old in sorted(d.glob("*.toml"))[:-KEEP_SNAPSHOTS]:
         old.unlink()
     return path

@@ -79,18 +79,28 @@ runs.
 
 ## Profiles
 
-A profile is a plain TOML file you can edit by hand:
+A profile is a plain TOML file you can edit by hand. Settings are grouped
+in blocks that follow the radio's menu, and each block names the `@section`
+that selects it:
 
 ```toml
 [meta]
 rig = "dx10"
 radio = "ftdx10"
 saved = "2026-10-17T09:30:00-04:00"
+note = "hexbeam via tuner"
 
 [settings]
-EX030105 = "1"  # TUNER SELECT
-PC = "100"      # RF power
-AC = "001"      # antenna tuner
+
+# --- OPERATION SETTING > GENERAL  (@general) ---
+EX030105 = "1"    # TUNER SELECT
+
+# --- OPERATION SETTING > TX GENERAL  (@tx) ---
+EX030401 = "100"  # HF MAX POWER
+
+# --- Front panel  (@rx, @tx, @tuner, @power) ---
+PC = "100"        # RF power
+AC = "001"        # Antenna tuner
 ```
 
 - **`apply` only writes keys that are in the file.** Trim a profile down to
@@ -98,8 +108,9 @@ AC = "001"      # antenna tuner
   everything else alone.
 - **Frequency, mode and width are left out by default**, so switching
   antennas doesn't retune the radio. Use `capture --with-vfo` to include them.
-- **`--only` and `--exclude`** take comma-separated globs, on `capture`,
-  `apply` and `diff`. For example, `rigconf capture tuner --only 'EX03*,AC,PC'`.
+- **`--only` and `--exclude`** take comma-separated globs or `@sections`, on
+  `capture`, `apply` and `diff`. For example,
+  `rigconf apply ft8 --only @data` or `rigconf capture hexbeam --only @tuner,@power`.
 - **Before writing, `apply` snapshots the old value of everything it's about
   to change** into `~/.local/state/rigconf/<rig>/snapshots/`. `undo`
   restores the latest snapshot, and running it again flips back.
@@ -108,6 +119,37 @@ AC = "001"      # antenna tuner
 
 Other commands: `list`, `show NAME`, `apply -n` (dry run), and
 `raw ID PC EX010101` for poking at the radio directly.
+
+## Sections
+
+Sections are named groups of settings. The built-in ones mean the same thing
+on every supported radio, so `@ssb` is the SSB mode menu wherever the radio
+keeps it. `rigconf sections` lists them with how many settings each covers,
+and `rigconf sections tuner` shows exactly which.
+
+| Section | What |
+|---|---|
+| `@ssb` `@am` `@fm` `@data` `@rtty` `@cw` | per-mode menus |
+| `@keyer` `@general` `@rx-dsp` `@tx-audio` `@tx` `@tuning` `@display` `@agc` `@dvs` | the other menu groups |
+| `@rx` | preamp, attenuator, RF gain, AGC, NB, NR, notch |
+| `@tuner` | tuner on/off and TUNER SELECT |
+| `@power` | RF power and per-band max power |
+| `@vfo` | frequency, mode, width |
+
+Define your own in `config.toml`, for all rigs or for one. They can use
+other sections, globs and plain keys:
+
+```toml
+[sections]
+antenna = ["@tuner", "@power"]
+
+[rigs.dx10.sections]
+digital = ["@data", "@tx-audio", "MG"]
+```
+
+Then `rigconf capture hexbeam --only @antenna` makes a small profile that
+holds just the antenna settings, and `rigconf apply hexbeam` switches only
+those.
 
 ## Development
 
