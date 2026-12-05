@@ -61,9 +61,16 @@ pipx install .            # or: pip install -e .
 
    This writes `~/.config/rigconf/<rig>/items.toml`, listing every setting
    rigconf will read and write. Menu items appear as raw keys like
-   `EX030102`. Add labels from the CAT manual so diffs are readable, and
-   delete any line you never want rigconf to touch. Re-running `discover`
-   keeps your labels.
+   `EX030102`, labelled from Yaesu's CAT manual (`src/rigconf/menus.py`).
+   Delete any line you never want rigconf to touch. Re-running `discover`
+   keeps your edited labels.
+
+   A few menus are never written, even if a profile lists them: CAT RATE,
+   CAT TOT and CAT RTS (changing them mid-session cuts the link), REF FREQ
+   ADJ (calibration), and reset/version/ID items. Two core settings are
+   adjusted so they round-trip: AGC AUTO-FAST/MID/SLOW (`GT0` 4/5/6) is
+   saved as AUTO (4), the only AUTO value CAT can set; and the tuner
+   (`AC`) is never written as "start tuning", since that transmits.
 
 Close WSJT-X, flrig or anything else holding the CAT port while rigconf
 runs.

@@ -61,7 +61,7 @@ def read_all(r, keys):
     for i, key in enumerate(keys, 1):
         progress(i, len(keys), "reading")
         try:
-            values[key] = r.query(key)
+            values[key] = radios.normalize(key, r.query(key))
         except Unsupported:
             print(f"  {key}: not readable in the radio's current state, skipped", file=sys.stderr)
     return values
@@ -130,8 +130,24 @@ def cmd_discover(args):
             return hits
 
         walk([], 0)
+        # Catalog items the walk skipped past (it gives up after a few gaps).
+        for key in radio.menus:
+            if key not in menus:
+                try:
+                    r.query(key)
+                    menus.append(key)
+                except Unsupported:
+                    pass
         if sys.stderr.isatty():
             print(file=sys.stderr)
+        menus.sort()
+        skipped = [k for k in menus if k in radio.protected]
+        menus = [k for k in menus if k not in radio.protected]
+        if skipped:
+            print(f"  left out (never written by rigconf): {', '.join(skipped)}", file=sys.stderr)
+        unknown = [k for k in menus if k not in radio.menus]
+        if unknown:
+            print(f"  not in the {radio.name} CAT manual (newer firmware?): {', '.join(unknown)}", file=sys.stderr)
 
         core = []
         for c in radio.core:
@@ -141,13 +157,14 @@ def cmd_discover(args):
             except Unsupported:
                 print(f"  {c.key} ({c.label}): not supported, left out", file=sys.stderr)
 
-    items = {k: old_labels.get(k, "") for k in menus}
+    catalog = radio.labels()
+    items = {k: old_labels.get(k) or catalog.get(k, "") for k in menus}
     items.update({c.key: old_labels.get(c.key) or c.label for c in core})
     store.write_settings(
         store.items_path(rig.name),
         "Settings rigconf knows how to read/write on this rig, in restore order.\n"
-        "Fill in labels from the CAT manual to make diffs readable; delete a line\n"
-        "to stop rigconf touching that setting. Re-running discover keeps labels.",
+        "Labels come from the CAT manual; edit them freely. Delete a line to stop\n"
+        "rigconf touching that setting. Re-running discover keeps your labels.",
         {"rig": rig.name, "radio": rig.radio, "id": rid, "discovered": store.now()},
         items,
     )
@@ -176,6 +193,11 @@ def cmd_save(args):
 
 def apply(rig, settings, labels, dry_run=False, snapshot=True):
     """Bring the radio to SETTINGS. Returns the number of failures."""
+    protected = radios.get(rig.radio).protected
+    if refused := [k for k in settings if k in protected]:
+        print(f"  never written by rigconf, skipped: {', '.join(refused)}", file=sys.stderr)
+        settings = {k: v for k, v in settings.items() if k not in protected}
+    settings = {k: radios.normalize(k, v) for k, v in settings.items()}
     with rig.open() as r:
         current = read_all(r, list(settings))
         changes = {k: v for k, v in settings.items() if k in current and current[k] != v}
@@ -195,7 +217,7 @@ def apply(rig, settings, labels, dry_run=False, snapshot=True):
         failures = 0
         for k, v in changes.items():
             try:
-                actual = r.set(k, v)
+                actual = radios.normalize(k, r.set(k, v))
                 status = "ok" if actual == v else f"MISMATCH, radio reads {actual!r}"
             except CatError as e:
                 actual, status = None, f"FAILED: {e}"

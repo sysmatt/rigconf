@@ -83,3 +83,38 @@ def test_wrong_radio_refused(radio):
     radio.state["ID"] = "0670"
     with pytest.raises(SystemExit, match="ID0670"):
         main(["discover"])
+
+
+def test_manual_labels_and_protected_menus(radio, capsys):
+    # EX030108 is CAT RATE on the FTDX10: changing it mid-session would cut the link
+    radio.state["EX030108"] = "3"
+    main(["discover"])
+    items = store.load_items("dx10")
+    assert items["EX010101"] == "AF TREBLE GAIN"
+    assert "EX030108" not in items
+    assert "EX030108" in capsys.readouterr().err
+
+    # even a hand-edited profile can't write it
+    path = store.profile_path("dx10", "evil")
+    store.write_settings(path, "", {"radio": "ftdx10"}, {"EX030108": "0", "PC": "050"})
+    radio.writes.clear()
+    assert main(["load", "evil"]) == 0
+    assert radio.writes == [("PC", "050")]
+
+
+def test_agc_auto_variants_and_tuner_never_tunes(radio):
+    radio.state.update({"GT0": "5", "AC": "002"})  # AUTO-MID, tuning in progress
+    main(["discover"])
+    main(["save", "a"])
+    _, saved = store.read_settings(store.profile_path("dx10", "a"))
+    assert saved["GT0"] == "4" and saved["AC"] == "001"
+
+    radio.state["GT0"] = "6"  # AUTO-SLOW is the same setting as far as CAT can write
+    assert main(["diff", "a"]) == 0
+
+    path = store.profile_path("dx10", "a")
+    store.write_settings(path, "", {"radio": "ftdx10"}, {"AC": "002"}, {})
+    radio.state["AC"] = "000"
+    radio.writes.clear()
+    main(["load", "a"])
+    assert radio.writes == [("AC", "001")]
