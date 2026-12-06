@@ -186,3 +186,42 @@ def latest_snapshot(rig):
     d = snapshot_dir(rig)
     snaps = sorted(d.glob("*.toml")) if d.exists() else []
     return snaps[-1] if snaps else None
+
+
+# The GUI's own state: button order per rig and the last rig picked.
+
+GUI_HEADER = """\
+# rigconf-gui keeps its button order and last-used rig here. It rewrites this
+# file when you drag buttons around; safe to delete.
+"""
+
+
+def gui_path():
+    return config_root() / "gui.toml"
+
+
+def load_gui():
+    path = gui_path()
+    if not path.exists():
+        return {}
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def save_gui(state):
+    lines = [GUI_HEADER.rstrip("\n"), ""]
+    if state.get("last_rig"):
+        lines.append(f"last_rig = {_q(state['last_rig'])}")
+    lines += ["", "[order]"]
+    for rig, names in state.get("order", {}).items():
+        lines.append(f"{_q(rig)} = [{', '.join(_q(n) for n in names)}]")
+    text = "\n".join(lines) + "\n"
+    tomllib.loads(text)
+    path = gui_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)

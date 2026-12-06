@@ -5,8 +5,12 @@ description = "Save and restore Yaesu transceiver settings profiles over CAT"
 requires-python = ">=3.11"
 dependencies = ["pyserial>=3.5"]
 
+[project.optional-dependencies]
+gui = ["PySide6>=6.5"]
+
 [project.scripts]
 rigconf = "rigconf.cli:main"
+rigconf-gui = "rigconf.gui:main"
 
 [build-system]
 requires = ["setuptools>=64"]

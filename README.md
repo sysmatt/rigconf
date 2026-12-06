@@ -19,7 +19,10 @@ talks to the serial port directly.
 
 ```
 pipx install .            # or: pip install -e .
+pipx install ".[gui]"     # also installs rigconf-gui (needs PySide6)
 ```
+
+To add the GUI to an existing install: `pipx inject rigconf PySide6`.
 
 ## Set up
 
@@ -169,6 +172,41 @@ Then `rigconf capture hexbeam --only @antenna` makes a small profile that
 holds just the antenna settings, and `rigconf apply hexbeam` switches only
 those.
 
+## GUI
+
+`rigconf-gui` is a small window for switching profiles with one click:
+
+- **Rig list** (top): your configured rigs, each marked connected (green),
+  not connected (grey) or *in use by* another program (orange). It updates
+  every few seconds. **Set up radios…** at the bottom does what
+  `rigconf setup` does: it finds radios, lets you rename new ones, and scans them.
+- **Buttons**: one per profile. **Click to apply** it (only the values that
+  differ are written). **Drag** buttons to rearrange them. **Right-click** to
+  apply only some @sections, or for Diff, Dry run, Update from radio,
+  Properties, Edit file, Rename and Delete.
+- **Undo** (bottom right) puts back the values the last apply changed. Press
+  it again (**Redo**) to re-apply them.
+- **+ Capture…** reads the radio into a new profile, either everything or just
+  the @sections you tick.
+
+While WSJT-X or another program has the radio's CAT port open, the buttons are
+greyed out and the window names that program. Close it to switch profiles. The
+GUI opens the port only while an action runs.
+
+Button text and tooltip are optional fields in the profile's `[meta]` table
+(set them with **Properties…**, or edit the file by hand). Without them, the
+button shows the profile name and the tooltip shows the capture note:
+
+```toml
+[meta]
+button  = "Hex 20m"
+tooltip = "Hexbeam, tuner off, 100 W"
+```
+
+The GUI and the CLI share the same files. A profile captured with the CLI
+appears as a new button when the window next gets focus. Button order is
+kept in `~/.config/rigconf/gui.toml`.
+
 ## Development
 
 ```
@@ -176,4 +214,7 @@ python3 -m pytest
 ```
 
 The tests drive the real CLI and serial code against a fake radio on a
-pseudo-terminal (`tests/fake_radio.py`).
+pseudo-terminal (`tests/fake_radio.py`). The GUI tests run when PySide6 is
+installed and need no screen (Qt's offscreen platform).
+The CLI and GUI are thin layers over `engine.py`, which does the work and
+returns results instead of printing them.
