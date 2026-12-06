@@ -38,6 +38,9 @@ class Rig:
         self.ser.stopbits = serial.STOPBITS_TWO if stopbits == 2 else serial.STOPBITS_ONE
         self.ser.rts = rts
         self.ser.dtr = dtr
+        # Lock the port while we use it, so a second rigconf (CLI and GUI at
+        # once) gets a clear error instead of interleaving commands.
+        self.ser.exclusive = True
         self._saved_ai = None
 
     def __enter__(self):
@@ -48,7 +51,12 @@ class Rig:
         self.close()
 
     def open(self):
-        self.ser.open()
+        try:
+            self.ser.open()
+        except serial.SerialException as e:
+            if "lock" in str(e):
+                raise serial.SerialException(f"{self.ser.port} is busy: another rigconf is using it") from None
+            raise
         self.ser.reset_input_buffer()
         # Auto-information mode makes the radio spew unsolicited updates;
         # turn it off for the session and put it back afterwards.

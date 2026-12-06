@@ -80,6 +80,7 @@ def probe(path, bauds=BAUDS, timeout=PROBE_TIMEOUT):
     for baud in bauds:
         ser = serial.Serial()
         ser.port, ser.baudrate, ser.timeout = path, baud, 0.05
+        ser.exclusive = True
         ser.rts = ser.dtr = False  # never key the transmitter by opening the port
         ser.open()
         try:

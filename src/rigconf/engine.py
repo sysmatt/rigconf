@@ -1,0 +1,620 @@
+"""What rigconf does, without the printing: shared by the CLI and the GUI.
+
+Functions here return results instead of printing them. Anything long-running
+takes a Reporter, which receives progress and warnings; the CLI's reporter
+writes them to the terminal and the GUI's feeds a progress bar.
+
+Errors that the user has to act on are raised as SystemExit with a message, as
+in the rest of rigconf; CatError and OSError come from the radio and port.
+"""
+
+import fnmatch
+import os
+import re
+from dataclasses import dataclass, field
+
+from . import detect, radios, sections, store
+from .cat import CatError, Rig, Unsupported
+
+
+class Reporter:
+    """Receives progress and warnings from long-running work. Does nothing by default."""
+
+    def progress(self, done, total, what):
+        """DONE of TOTAL steps of WHAT finished; TOTAL is None when unknown."""
+
+    def warn(self, msg):
+        pass
+
+
+QUIET = Reporter()
+
+
+# --- rigs -------------------------------------------------------------------
+
+@dataclass
+class RigConf:
+    name: str
+    radio: str
+    port: str
+    baud: int = 38400
+    timeout: float = 0.5
+    stopbits: int = 1
+    rts: bool = False
+    dtr: bool = False
+    sections: dict = field(default_factory=dict)  # name -> (description, patterns)
+
+    @property
+    def model(self):
+        return radios.get(self.radio)
+
+    def open(self):
+        # Two programs talking CAT on one port garble each other's replies.
+        if users := detect.port_users(self.port):
+            raise SystemExit(f"{self.port} is in use by {', '.join(users)}; close it first")
+        return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr)
+
+
+def rig_from_config(name, cfg=None, overrides=None):
+    """RigConf for configured rig NAME (None: an ad-hoc rig), with OVERRIDES
+    (radio/port/baud) on top. Asks the radio what it is if the model isn't known."""
+    cfg = store.load_config() if cfg is None else cfg
+    settings = dict(cfg.get("rigs", {}).get(name, {})) if name else {}
+    settings.pop("sections", None)
+    settings.update({k: v for k, v in (overrides or {}).items() if v})
+    if "port" not in settings:
+        raise SystemExit(f"rig {name!r} has no port in {store.config_path()}")
+    if "radio" not in settings:
+        try:
+            found = detect.probe(settings["port"], [settings["baud"]] if "baud" in settings else detect.BAUDS)
+        except OSError as e:
+            raise SystemExit(f"serial error: {e}")
+        if found is None:
+            raise SystemExit(f"no radio answered on {settings['port']} (is it on, and is this its CAT port?)")
+        baud, rid = found
+        if rid not in detect.MODELS:
+            raise SystemExit(f"radio on {settings['port']} identifies as ID{rid}, which rigconf doesn't support")
+        settings.setdefault("baud", baud)
+        settings["radio"] = detect.MODELS[rid][0]
+    radio = radios.get(settings["radio"])
+    name = name or detect.default_name(settings["radio"])
+    return RigConf(name=name, **settings, sections=sections.for_rig(radio, cfg, name))
+
+
+@dataclass
+class RigStatus:
+    name: str
+    connected: bool
+    users: list  # other programs holding the port, e.g. ["wsjtx"]
+
+
+def rig_status(cfg=None):
+    """Connected / in-use state of every configured rig, in config order."""
+    cfg = store.load_config() if cfg is None else cfg
+    out = []
+    for name, r in cfg.get("rigs", {}).items():
+        port = r.get("port", "")
+        connected = bool(port) and os.path.exists(port)
+        out.append(RigStatus(name, connected, detect.port_users(port) if connected else []))
+    return out
+
+
+# --- selecting settings ------------------------------------------------------
+
+def split_patterns(args):
+    """'@ssb,PC' style arguments (str or list of them) -> list of patterns."""
+    if isinstance(args, str):
+        args = [args]
+    return [p.strip() for a in args or [] for p in a.split(",") if p.strip()]
+
+
+def select(keys, only, exclude, secs):
+    """Keys matching ONLY and not EXCLUDE (globs or @sections)."""
+
+    def match(key, patterns):
+        return any(fnmatch.fnmatchcase(key, p) for p in patterns)
+
+    only = sections.expand(split_patterns(only), secs)
+    exclude = sections.expand(split_patterns(exclude), secs)
+    return [k for k in keys if (not only or match(k, only)) and not match(k, exclude)]
+
+
+def sections_in(rig, keys):
+    """[(section name, description, number of KEYS in it)] for sections KEYS touch."""
+    out = []
+    for name, (desc, _) in rig.sections.items():
+        try:
+            n = len(select(keys, [f"@{name}"], [], rig.sections))
+        except SystemExit:  # a broken user section
+            continue
+        if n:
+            out.append((name, desc, n))
+    return out
+
+
+def read_all(r, keys, rep=QUIET):
+    """Read KEYS from the radio; unsupported ones are reported and skipped."""
+    values = {}
+    for i, key in enumerate(keys, 1):
+        rep.progress(i, len(keys), "reading")
+        try:
+            values[key] = radios.normalize(key, r.query(key))
+        except Unsupported:
+            rep.warn(f"  {key}: not readable in the radio's current state, skipped")
+    return values
+
+
+# --- profiles ----------------------------------------------------------------
+
+@dataclass
+class Profile:
+    name: str
+    path: object
+    meta: dict
+    settings: dict
+
+    @property
+    def button(self):
+        return self.meta.get("button") or self.name
+
+    @property
+    def tooltip(self):
+        return self.meta.get("tooltip") or self.meta.get("note") or ""
+
+
+def profiles(rig_name):
+    out = []
+    for path in store.list_profiles(rig_name):
+        try:
+            meta, settings = store.read_settings(path)
+        except Exception as e:  # a hand edit gone wrong shouldn't hide the others
+            meta, settings = {"error": str(e)}, {}
+        out.append(Profile(path.stem, path, meta, settings))
+    return out
+
+
+def load_profile(rig, name):
+    path = store.profile_path(rig.name, name)
+    if not path.exists():
+        raise SystemExit(f"no profile {path}")
+    meta, settings = store.read_settings(path)
+    return Profile(path.stem, path, meta, settings)
+
+
+PROFILE_HEADER = (
+    "rigconf profile {name!r} for {rig} ({radio}).\n"
+    "\n"
+    "`rigconf apply {name}` writes these values to the radio, changing only\n"
+    "the ones that differ. Delete any line, or a whole block, that this profile\n"
+    "shouldn't touch. After each value is the radio's menu name; each block's\n"
+    "heading names the menu and the @section that selects it with --only."
+)
+
+
+def write_profile(rig, name, meta, settings, labels=None):
+    if labels is None:
+        labels = _labels(rig)
+    path = store.profile_path(rig.name, name)
+    store.write_settings(
+        path,
+        PROFILE_HEADER.format(name=name, rig=rig.name, radio=rig.model.name),
+        meta,
+        settings,
+        labels,
+        heading=rig.model.heading,
+    )
+    return path
+
+
+def set_profile_meta(rig, name, **changes):
+    """Change [meta] fields of a profile (None or "" removes one), keeping its settings."""
+    p = load_profile(rig, name)
+    meta = dict(p.meta)
+    for k, v in changes.items():
+        if v:
+            meta[k] = v
+        else:
+            meta.pop(k, None)
+    return write_profile(rig, p.name, meta, p.settings)
+
+
+def rename_profile(rig, old, new):
+    src, dst = store.profile_path(rig.name, old), store.profile_path(rig.name, new)
+    if dst.exists():
+        raise SystemExit(f"{dst} already exists")
+    if not new or "/" in new or new.startswith("."):
+        raise SystemExit(f"bad profile name {new!r}")
+    p = load_profile(rig, old)
+    write_profile(rig, new, p.meta, p.settings)
+    src.unlink()
+    return dst
+
+
+def _labels(rig):
+    try:
+        return store.load_items(rig.name)
+    except SystemExit:
+        return {**rig.model.labels(), **{c.key: c.label for c in rig.model.core}}
+
+
+def capture(rig, name, *, keys=None, only=(), exclude=(), with_vfo=False, note=None,
+            meta=None, force=False, rep=QUIET):
+    """Radio -> profile NAME. KEYS (default: everything in items.toml, without
+    frequency/mode unless WITH_VFO) is narrowed by ONLY/EXCLUDE. Extra META
+    fields (button text, tooltip...) are stored as given. Returns (path, count)."""
+    labels = store.load_items(rig.name)
+    path = store.profile_path(rig.name, name)
+    if path.exists() and not force:
+        raise SystemExit(f"{path} exists (use --force to overwrite)")
+    if keys is None:
+        vfo = {c.key for c in rig.model.core if c.vfo}
+        keys = [k for k in labels if with_vfo or k not in vfo]
+    keys = select(keys, only, exclude, rig.sections)
+    with rig.open() as r:
+        values = read_all(r, keys, rep)
+    m = {"rig": rig.name, "radio": rig.radio, "saved": store.now()}
+    m.update({k: v for k, v in (meta or {}).items() if v and k not in m})
+    if note:
+        m["note"] = note
+    write_profile(rig, name, m, values, labels)
+    return path, len(values)
+
+
+def recapture(rig, name, rep=QUIET):
+    """Read the radio's current values for the keys already in profile NAME,
+    keeping its button text, tooltip and note."""
+    p = load_profile(rig, name)
+    keep = {k: v for k, v in p.meta.items() if k not in ("rig", "radio", "saved")}
+    return capture(rig, name, keys=list(p.settings), meta=keep, force=True, rep=rep)
+
+
+# --- apply / diff / undo -----------------------------------------------------
+
+@dataclass
+class Change:
+    key: str
+    label: str
+    old: str
+    new: str
+    actual: str = None  # read back after writing
+    error: str = None
+
+    @property
+    def ok(self):
+        return self.error is None and self.actual == self.new
+
+    @property
+    def status(self):
+        if self.error:
+            return f"FAILED: {self.error}"
+        if self.actual is None:
+            return ""
+        return "ok" if self.ok else f"MISMATCH, radio reads {self.actual!r}"
+
+
+@dataclass
+class ApplyResult:
+    source: object
+    radio: str  # model name, e.g. FTDX10
+    changes: list = field(default_factory=list)
+    dry_run: bool = False
+    snapshot: object = None  # path of the values from before, for undo
+    refused: list = field(default_factory=list)  # protected keys left alone
+
+    @property
+    def failures(self):
+        return 0 if self.dry_run else sum(not c.ok for c in self.changes)
+
+    @property
+    def summary(self):
+        if not self.changes:
+            return "radio already matches"
+        n = len(self.changes)
+        if self.dry_run:
+            return f"{n} change(s) (dry run, nothing written)"
+        return f"{n - self.failures}/{n} change(s) applied"
+
+
+def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QUIET):
+    """Bring the radio to SETTINGS (read from SOURCE), writing only what differs."""
+    radio = rig.model
+    result = ApplyResult(source, radio.name, dry_run=dry_run)
+    if refused := [k for k in settings if k in radio.protected]:
+        result.refused = refused
+        rep.warn(f"  never written by rigconf, skipped: {', '.join(refused)}")
+        settings = {k: v for k, v in settings.items() if k not in radio.protected}
+    settings = {k: radios.normalize(k, v) for k, v in settings.items()}
+    with rig.open() as r:
+        current = read_all(r, list(settings), rep)
+        result.changes = [
+            Change(k, labels.get(k, ""), current[k], v)
+            for k, v in settings.items() if k in current and current[k] != v
+        ]
+        if not result.changes or dry_run:
+            return result
+        if snapshot:
+            meta = {"rig": rig.name, "radio": rig.radio, "saved": store.now(), "before": str(source)}
+            result.snapshot = store.write_snapshot(
+                rig.name, meta, {c.key: c.old for c in result.changes}, labels, radio.heading
+            )
+        for i, c in enumerate(result.changes, 1):
+            rep.progress(i, len(result.changes), "writing")
+            try:
+                c.actual = radios.normalize(c.key, r.set(c.key, c.new))
+            except CatError as e:
+                c.error = str(e)
+    return result
+
+
+def apply_profile(rig, name, *, only=(), exclude=(), dry_run=False, force=False, rep=QUIET):
+    labels = store.load_items(rig.name)
+    p = load_profile(rig, name)
+    if p.meta.get("radio") not in (None, rig.radio) and not force:
+        raise SystemExit(f"profile is for a {p.meta['radio']}, this rig is a {rig.radio} (use --force)")
+    keys = select(p.settings, only, exclude, rig.sections)
+    return apply(rig, {k: p.settings[k] for k in keys}, labels, p.path, dry_run=dry_run, rep=rep)
+
+
+def undo(rig, snapshot=None, *, dry_run=False, rep=QUIET):
+    """Write back the values from SNAPSHOT (default: the latest one)."""
+    snap = snapshot or store.latest_snapshot(rig.name)
+    if snap is None:
+        raise SystemExit("no snapshots yet")
+    _, settings = store.read_settings(snap)
+    return apply(rig, settings, _labels(rig), snap, dry_run=dry_run, rep=rep)
+
+
+def diff(rig, name, *, only=(), exclude=(), rep=QUIET):
+    """[Change(key, label, old=radio value, new=profile value)] where they differ."""
+    labels = _labels(rig)
+    p = load_profile(rig, name)
+    keys = select(p.settings, only, exclude, rig.sections)
+    with rig.open() as r:
+        current = read_all(r, keys, rep)
+    return [
+        Change(k, labels.get(k, ""), current[k], radios.normalize(k, p.settings[k]))
+        for k in keys if k in current and current[k] != radios.normalize(k, p.settings[k])
+    ]
+
+
+# --- discover ----------------------------------------------------------------
+
+@dataclass
+class DiscoverResult:
+    path: object
+    menus: int
+    core: int
+
+
+def discover(rig, *, force=False, rep=QUIET):
+    """Scan the radio for readable settings and write items.toml."""
+    radio = rig.model
+    try:
+        old_labels = store.load_items(rig.name)
+    except SystemExit:
+        old_labels = {}
+
+    with rig.open() as r:
+        rid = r.query("ID")
+        if rid not in radio.ids:
+            msg = f"radio identifies as ID{rid}, expected {'/'.join(sorted(radio.ids))} for {radio.name}"
+            if not force:
+                raise SystemExit(msg + " (use --force to scan anyway)")
+            rep.warn("warning: " + msg)
+
+        menus = []
+        levels = radio.menu_levels
+
+        def walk(prefix, depth):
+            lv, hits, misses = levels[depth], 0, 0
+            for n in range(1, lv.max + 1):
+                parts = prefix + [n]
+                if depth == len(levels) - 1:
+                    key = radio.menu_key(parts)
+                    try:
+                        r.query(key)
+                        menus.append(key)
+                        ok = True
+                    except Unsupported:
+                        ok = False
+                    rep.progress(len(menus), None, f"scanning {key}  found")
+                else:
+                    ok = walk(parts, depth + 1) > 0
+                if ok:
+                    hits, misses = hits + 1, 0
+                else:
+                    misses += 1
+                    if misses >= lv.gap:
+                        break
+            return hits
+
+        walk([], 0)
+        # Catalog items the walk skipped past (it gives up after a few gaps).
+        for key in radio.menus:
+            if key not in menus:
+                try:
+                    r.query(key)
+                    menus.append(key)
+                except Unsupported:
+                    pass
+        rep.progress(len(menus), len(menus), "scanning done, found")
+        menus.sort()
+        skipped = [k for k in menus if k in radio.protected]
+        menus = [k for k in menus if k not in radio.protected]
+        if skipped:
+            rep.warn(f"  left out (never written by rigconf): {', '.join(skipped)}")
+        # Undocumented items could be anything (reset, calibration...), so they
+        # stay out of items.toml unless the user adds them by hand.
+        unknown = [k for k in menus if k not in radio.menus]
+        menus = [k for k in menus if k in radio.menus]
+        if unknown:
+            rep.warn(
+                f"  left out, not in the {radio.name} CAT manual: {', '.join(unknown)}\n"
+                "  (add a line to items.toml by hand if you know what one is and want it)"
+            )
+
+        core = []
+        for c in radio.core:
+            try:
+                r.query(c.key)
+                core.append(c)
+            except Unsupported:
+                rep.warn(f"  {c.key} ({c.label}): not supported, left out")
+
+    catalog = radio.labels()
+    items = {k: old_labels.get(k) or catalog.get(k, "") for k in menus}
+    items.update({c.key: old_labels.get(c.key) or c.label for c in core})
+    path = store.items_path(rig.name)
+    store.write_settings(
+        path,
+        f"Every setting rigconf reads and writes on {rig.name} ({radio.name}), in the order\n"
+        "they are applied. Each line is  KEY = \"label\" .\n"
+        "\n"
+        "Labels are the radio's menu names from the CAT manual; edit them freely.\n"
+        "Delete a line and rigconf won't touch that setting again. Re-running\n"
+        "`rigconf discover` keeps your labels.",
+        {"rig": rig.name, "radio": rig.radio, "id": rid, "discovered": store.now()},
+        items,
+        heading=radio.heading,
+    )
+    return DiscoverResult(path, len(menus), len(core))
+
+
+# --- setup -------------------------------------------------------------------
+
+@dataclass
+class Found:
+    """A radio found by setup."""
+
+    name: str
+    radio: str  # key in radios.RADIOS
+    baud: int
+    port: str
+    status: str  # "new", "already set up", or what changed
+
+    @property
+    def model(self):
+        return radios.get(self.radio).name
+
+    @property
+    def where(self):
+        serial = detect.usb_serial(self.port)
+        return f"USB {serial}" if serial else self.port
+
+
+@dataclass
+class SetupPlan:
+    found: list  # Found
+    skipped: list  # (port, reason)
+    gone: list  # configured rigs not connected
+    renamed: dict  # model name -> names given from USB serials
+    text: str  # config.toml as it would be written
+    changed: bool
+
+    @property
+    def new(self):
+        return [f for f in self.found if f.status == "new"]
+
+
+def check_rig_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name or ""):
+        raise SystemExit(f"bad rig name {name!r}: use letters, digits, - and _")
+
+
+def probe_ports(port=None, baud=None):
+    """Ask every CAT port (or just PORT) what radio is on it.
+
+    Returns (found, skipped): [(port, baud, radio ID)] and [(port, reason)].
+    """
+    ports = [port] if port else detect.cat_ports()
+    if not ports:
+        raise SystemExit(
+            f"no radio CAT ports found under {detect.BY_ID}.\n"
+            "Is the radio on and connected by USB? `rigconf ports` lists every serial port;\n"
+            "pass --port to probe a specific one."
+        )
+    bauds = [baud] if baud else detect.BAUDS
+    probed, skipped = [], []
+    for p in ports:
+        if users := detect.port_users(p):
+            skipped.append((p, f"in use by {', '.join(users)} (close it and re-run setup)"))
+            continue
+        try:
+            result = detect.probe(p, bauds)
+        except OSError as e:
+            skipped.append((p, f"can't open it ({e})"))
+            continue
+        if result is None:
+            skipped.append((p, f"no answer at {', '.join(map(str, bauds))} bps"))
+        elif result[1] not in detect.MODELS:
+            skipped.append((p, f"radio identifies as ID{result[1]}, which rigconf doesn't support"))
+        else:
+            probed.append((p, *result))
+    return probed, skipped
+
+
+def plan_setup(port=None, baud=None, names=None, probed=None):
+    """Work out the new config.toml text for the radios found; writes nothing.
+
+    PROBED is probe_ports()'s answer (probed now if not given). NAMES maps
+    port -> name to use for a new radio instead of the default.
+    """
+    path = store.config_path()
+    rigs = store.load_config().get("rigs", {})
+    text = path.read_text() if path.exists() else ""
+    probed, skipped = probed if probed is not None else probe_ports(port, baud)
+
+    found, new, seen = [], [], set()
+    for p, b, rid in probed:
+        key = detect.MODELS[rid][0]
+        name = next((n for n, r in rigs.items() if detect.same_port(r.get("port", ""), p)), None)
+        if name is None:
+            new.append((p, b, rid))
+            continue
+        seen.add(name)
+        status = "already set up"
+        if rigs[name].get("radio") != key:
+            status = f"config says radio = {rigs[name].get('radio')!r} but it's a {radios.get(key).name}; check config.toml"
+        old = rigs[name].get("baud", 38400)
+        if old != b:
+            updated = store.set_rig_baud(text, name, b)
+            if updated is None:
+                status = f"now answers at {b} bps; update baud in config.toml by hand"
+            else:
+                text, status = updated, f"baud {old} -> {b} (CAT RATE was changed on the radio)"
+        found.append(Found(name, key, b, p, status))
+
+    # Name the new ones. Several of one model are named after their USB serial
+    # numbers, so a name always means the same physical radio.
+    taken = {n.lower() for n in rigs}
+    renamed = {}
+    for p, b, rid in new:
+        key, base = detect.MODELS[rid]
+        chosen = (names or {}).get(p)
+        if chosen:
+            check_rig_name(chosen)
+            if chosen.lower() in taken:
+                raise SystemExit(f"there is already a rig named {chosen!r}")
+            name = chosen
+        else:
+            twins = [q for q, _, r in new if detect.MODELS[r][1] == base]
+            name = base
+            if len(twins) > 1 or base in taken:
+                serial = (detect.usb_serial(p) or "x")[-4:].lower()
+                name, n = f"{base}-{serial}", 2
+                while name in taken:
+                    name, n = f"{base}-{serial}-{n}", n + 1
+                renamed.setdefault(radios.get(key).name, []).append(name)
+        taken.add(name.lower())
+        text = store.add_rig(text, name, key, p, b)
+        found.append(Found(name, key, b, p, "new"))
+
+    gone = [n for n in rigs if n not in seen]
+    changed = bool(found) and not (path.exists() and text == path.read_text())
+    return SetupPlan(found, skipped, gone, renamed, text, changed)
+
+
+def write_setup(plan):
+    if plan.changed:
+        store.save_config_text(plan.text)
+    return store.config_path()
