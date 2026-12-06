@@ -171,3 +171,40 @@ def test_profile_file_is_readable(radio):
     assert '# TUNER SELECT' in text and '# RF power' in text
     meta, settings = store.read_settings(store.profile_path("dx10", "a"))  # still valid TOML
     assert meta["note"] == "hexbeam, tuner on" and settings["EX030105"] == "1"
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_slow_setting_is_given_time_to_change(tmp_path, monkeypatch, capsys, reject):
+    # The tuner relays take a moment: the read-back right after the write
+    # still shows the old value (or the write is answered with "?").
+    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    r = FakeRadio({**MENUS, **CORE, "EX030105": "1"}, slow={"EX030105": 0.25}, slow_reject=reject)
+    (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
+    try:
+        main(["discover"])
+        main(["capture", "a"])
+        r.state["EX030105"] = "2"
+        capsys.readouterr()
+        assert main(["apply", "a"]) == 0
+        out = capsys.readouterr().out
+        assert "ok (took" in out and "MISMATCH" not in out and "FAILED" not in out
+        assert r.state["EX030105"] == "1"
+    finally:
+        r.close()
+
+
+def test_real_mismatch_still_reported_after_waiting(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    from rigconf import engine
+    monkeypatch.setattr(engine, "SETTLE_DELAYS", (0.05, 0.05))
+    r = FakeRadio({**MENUS, **CORE}, slow={"PC": 5})
+    (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
+    try:
+        main(["discover"])
+        main(["capture", "a"])
+        r.state["PC"] = "050"
+        capsys.readouterr()
+        assert main(["apply", "a"]) == 1
+        assert "MISMATCH, radio reads '050'" in capsys.readouterr().out
+    finally:
+        r.close()

@@ -11,6 +11,7 @@ in the rest of rigconf; CatError and OSError come from the radio and port.
 import fnmatch
 import os
 import re
+import time
 from dataclasses import dataclass, field
 
 from . import detect, radios, sections, store
@@ -278,6 +279,7 @@ class Change:
     new: str
     actual: str = None  # read back after writing
     error: str = None
+    waited: float = 0.0  # extra seconds the radio took to show the new value
 
     @property
     def ok(self):
@@ -289,7 +291,9 @@ class Change:
             return f"FAILED: {self.error}"
         if self.actual is None:
             return ""
-        return "ok" if self.ok else f"MISMATCH, radio reads {self.actual!r}"
+        if not self.ok:
+            return f"MISMATCH, radio reads {self.actual!r}"
+        return f"ok (took {self.waited:.1f}s)" if self.waited else "ok"
 
 
 @dataclass
@@ -343,7 +347,31 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
                 c.actual = radios.normalize(c.key, r.set(c.key, c.new))
             except CatError as e:
                 c.error = str(e)
+            if not c.ok:
+                settle(r, c)
     return result
+
+
+# Some settings (TUNER SELECT, tuner on/off) switch relays, and the radio
+# answers the read-back that follows the write with the old value, or even
+# "?", before the change lands. Re-read for a while before calling it a failure.
+SETTLE_DELAYS = (0.1, 0.2, 0.3, 0.4, 0.5)  # 1.5 s in all
+
+
+def settle(r, change, sleep=time.sleep):
+    waited = 0.0
+    for delay in SETTLE_DELAYS:
+        sleep(delay)
+        waited += delay
+        try:
+            actual = radios.normalize(change.key, r.query(change.key))
+        except CatError:
+            continue
+        if actual == change.new:
+            change.actual, change.error, change.waited = actual, None, waited
+            return
+        if change.error is None:
+            change.actual = actual
 
 
 def apply_profile(rig, name, *, only=(), exclude=(), dry_run=False, force=False, rep=QUIET):

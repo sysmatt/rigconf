@@ -7,13 +7,17 @@ import tty
 
 
 class FakeRadio:
-    def __init__(self, state, rid="0761", readonly=(), ai="0", baud=None):
+    def __init__(self, state, rid="0761", readonly=(), ai="0", baud=None, slow=None, slow_reject=False):
         self.state = dict(state)
         self.state["ID"] = rid
         self.state["AI"] = ai
         self.readonly = set(readonly)
         self.baud = baud  # if set, only answer when the port is opened at this speed
         self.writes = []
+        # key -> seconds before a write to it shows up (like the tuner relays);
+        # with slow_reject the radio also answers the write itself with "?;".
+        self.slow = dict(slow or {})
+        self.slow_reject = slow_reject
         self.master, slave = os.openpty()
         tty.setraw(slave)
         self.port = os.ttyname(slave)
@@ -39,7 +43,12 @@ class FakeRadio:
                 else:
                     if key != "AI":
                         self.writes.append((key, value))
-                    self.state[key] = value
+                    if key in self.slow:
+                        threading.Timer(self.slow[key], self.state.__setitem__, (key, value)).start()
+                        if self.slow_reject:
+                            self._reply("?;")
+                    else:
+                        self.state[key] = value
                 return
         self._reply("?;")
 
