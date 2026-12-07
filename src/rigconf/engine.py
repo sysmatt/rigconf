@@ -294,6 +294,8 @@ class Change:
             return self.note
         if not self.ok:
             return f"MISMATCH, radio reads {self.actual!r}"
+        if self.note and self.waited:
+            return f"ok ({self.note}, {self.waited:.1f}s)"
         return f"ok (took {self.waited:.1f}s)" if self.waited else "ok"
 
 
@@ -396,23 +398,42 @@ def tuner_last(radio, settings, current, changes, labels):
     return tuner
 
 
-TUNER_WAIT = 4.0  # seconds to keep trying AC after a tuner switch
+# After a tuner switch the radio may accept the AC write and only then
+# finish switching over and turn the tuner off. So keep watching: the value
+# has to hold for TUNER_STABLE seconds, and is written again if it drops.
+TUNER_STABLE = 2.0
+TUNER_WAIT = 8.0  # give up after this long
 
 
-def write_patiently(r, change, wait=TUNER_WAIT, sleep=time.sleep):
-    """Write CHANGE, retrying while the radio refuses it or reads back otherwise."""
+def write_patiently(r, change, stable=None, wait=None, sleep=time.sleep):
+    """Write CHANGE until the radio takes it and keeps it."""
+    stable = TUNER_STABLE if stable is None else stable
+    wait = TUNER_WAIT if wait is None else wait
     start = time.monotonic()
-    while True:
-        try:
-            change.actual, change.error = radios.normalize(change.key, r.set(change.key, change.new)), None
-        except CatError as e:
-            change.error = str(e)
+    held_since = None  # when the radio last started showing the wanted value
+    writes = 0
+    while time.monotonic() - start < wait:
+        if held_since is None:
+            writes += 1
+            try:
+                change.actual, change.error = radios.normalize(change.key, r.set(change.key, change.new)), None
+            except CatError as e:
+                change.error = str(e)
+        else:
+            try:
+                change.actual = radios.normalize(change.key, r.query(change.key))
+            except CatError:
+                pass
         if change.ok:
-            change.waited = round(time.monotonic() - start, 1) if time.monotonic() - start > 0.2 else 0.0
-            return
-        if time.monotonic() - start > wait:
-            return
+            if held_since is None:
+                held_since = time.monotonic()
+            elif time.monotonic() - held_since >= stable:
+                break
+        else:
+            held_since = None
         sleep(0.25)
+    change.waited = round(time.monotonic() - start, 1)
+    change.note = f"set last, after the tuner switch; written {writes}x"
 
 
 # Some settings (TUNER SELECT, tuner on/off) switch relays, and the radio

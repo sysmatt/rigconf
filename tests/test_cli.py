@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from rigconf import store
@@ -212,10 +214,11 @@ def test_real_mismatch_still_reported_after_waiting(tmp_path, monkeypatch, capsy
 
 class TunerRadio(FakeRadio):
     """Models the FTDX10: changing TUNER SELECT (EX030105) turns the tuner
-    off a moment later, and AC writes are refused for a second while the
-    radio switches over."""
+    off OFF_AFTER seconds later, and AC writes are refused for BUSY seconds
+    while the radio switches over."""
 
     busy_until = 0.0
+    off_after, busy = 0.3, 1.0
 
     def _handle(self, cmd):
         import time
@@ -228,14 +231,20 @@ class TunerRadio(FakeRadio):
         if cmd.startswith("EX030105") and len(cmd) > 8 and self.state["EX030105"] != before:
             import threading
 
-            self.busy_until = time.monotonic() + 1.0
-            threading.Timer(0.3, self.state.__setitem__, ("AC", "000")).start()
+            self.busy_until = time.monotonic() + self.busy
+            threading.Timer(self.off_after, self.state.__setitem__, ("AC", "000")).start()
 
 
 @pytest.mark.parametrize("start_ac", ["001", "000"])
-def test_tuner_state_is_restored_after_switching_tuners(tmp_path, monkeypatch, capsys, start_ac):
+@pytest.mark.parametrize("timing", ["refuses-while-busy", "turns-off-late"])
+def test_tuner_state_is_restored_after_switching_tuners(tmp_path, monkeypatch, capsys, start_ac, timing):
     monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    from rigconf import engine
+    monkeypatch.setattr(engine, "TUNER_STABLE", 1.0)
     r = TunerRadio({**MENUS, **CORE, "EX030105": "2", "AC": "001"})
+    if timing == "turns-off-late":
+        # accepts AC at once, then turns the tuner off after rigconf wrote it
+        r.off_after, r.busy = 0.6, 0.0
     (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
     try:
         main(["discover"])
@@ -248,11 +257,16 @@ def test_tuner_state_is_restored_after_switching_tuners(tmp_path, monkeypatch, c
         out = capsys.readouterr().out
         assert "FAILED" not in out and "MISMATCH" not in out
         assert r.state["AC"] == "001" and r.state["EX030105"] == "2"
-        # tuner off (if it was on), switch tuners, then tuner on last
-        expected = ([("AC", "000")] if start_ac == "001" else []) + [("EX030105", "2"), ("AC", "001")]
-        assert r.writes == expected
+        # tuner off (if it was on), switch tuners, then tuner on last (again
+        # if the radio turned it off after the first try)
+        first = ([("AC", "000")] if start_ac == "001" else []) + [("EX030105", "2"), ("AC", "001")]
+        assert r.writes[: len(first)] == first
+        assert set(r.writes[len(first):]) <= {("AC", "001")}
+        time.sleep(0.7)
+        assert r.state["AC"] == "001"  # and it stays on
 
         assert main(["undo"]) == 0
+        time.sleep(0.7)
         assert r.state["EX030105"] == "0" and r.state["AC"] == start_ac
     finally:
         r.close()
