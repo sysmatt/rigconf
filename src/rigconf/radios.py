@@ -252,6 +252,16 @@ def normalize(key, value):
     return value
 
 
+def write_first(key, value):
+    """Whether a change has to be written before all the others.
+
+    Turning the internal tuner off (AC xx0) is refused once TUNER SELECT is
+    set to an external tuner, so it goes before the menu writes. Turning it
+    on stays last: it needs TUNER SELECT = INT first.
+    """
+    return key == "AC" and value.endswith("0")
+
+
 def get(name):
     try:
         return RADIOS[name]

@@ -334,6 +334,8 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
             Change(k, labels.get(k, ""), current[k], v)
             for k, v in settings.items() if k in current and current[k] != v
         ]
+        # Stable sort: everything else keeps items.toml order.
+        result.changes.sort(key=lambda c: not radios.write_first(c.key, c.new))
         if not result.changes or dry_run:
             return result
         if snapshot:
@@ -341,14 +343,28 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
             result.snapshot = store.write_snapshot(
                 rig.name, meta, {c.key: c.old for c in result.changes}, labels, radio.heading
             )
+        written = {}
         for i, c in enumerate(result.changes, 1):
             rep.progress(i, len(result.changes), "writing")
+            written[c.key] = time.monotonic()
             try:
                 c.actual = radios.normalize(c.key, r.set(c.key, c.new))
             except CatError as e:
                 c.error = str(e)
             if not c.ok:
                 settle(r, c)
+        # A later write can bring an earlier one about (the radio adjusting
+        # one setting to fit another), so look once more at what failed.
+        for c in result.changes:
+            if c.ok:
+                continue
+            try:
+                actual = radios.normalize(c.key, r.query(c.key))
+            except CatError:
+                continue
+            if actual == c.new:
+                c.actual, c.error = actual, None
+                c.waited = time.monotonic() - written[c.key]
     return result
 
 

@@ -208,3 +208,41 @@ def test_real_mismatch_still_reported_after_waiting(tmp_path, monkeypatch, capsy
         assert "MISMATCH, radio reads '050'" in capsys.readouterr().out
     finally:
         r.close()
+
+
+class TunerRadio(FakeRadio):
+    """Models the FTDX10: with an external tuner selected (EX030105 = 2) the
+    radio refuses AC writes, and turns the internal tuner off by itself a
+    little later."""
+
+    def _handle(self, cmd):
+        if cmd.startswith("AC") and len(cmd) > 2 and self.state["EX030105"] == "2":
+            self._reply("?;")
+            return
+        super()._handle(cmd)
+        if cmd == "EX0301052":
+            import threading
+            threading.Timer(2.0, self.state.__setitem__, ("AC", "000")).start()
+
+
+def test_tuner_off_is_written_before_switching_to_external(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    r = TunerRadio({**MENUS, **CORE, "EX030105": "2", "AC": "000"})
+    (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
+    try:
+        main(["discover"])
+        main(["capture", "external"])
+        r.state.update({"EX030105": "0", "AC": "001"})  # now on the internal tuner
+        main(["capture", "internal"])
+        r.writes.clear()
+        capsys.readouterr()
+
+        assert main(["apply", "external"]) == 0
+        assert "FAILED" not in capsys.readouterr().out
+        assert r.writes == [("AC", "000"), ("EX030105", "2")]
+
+        r.writes.clear()
+        assert main(["apply", "internal"]) == 0  # the other way: select first, then tuner on
+        assert r.writes == [("EX030105", "0"), ("AC", "001")]
+    finally:
+        r.close()
