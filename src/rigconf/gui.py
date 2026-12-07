@@ -393,14 +393,7 @@ if QObject is not None:
             self.grid.customContextMenuRequested.connect(self.context_menu)
             self.grid.itemClicked.connect(self.clicked)
             self.grid.model().rowsMoved.connect(lambda *a: QTimer.singleShot(0, self.save_order))
-            self.grid.setStyleSheet(
-                "QListWidget { border: none; background: transparent; }"
-                "QListWidget::item { border: 1px solid palette(mid); border-radius: 6px;"
-                " background: palette(button); color: palette(button-text); }"
-                "QListWidget::item:hover { border-color: palette(highlight); }"
-                "QListWidget::item:selected { background: palette(button); color: palette(button-text); }"
-                "QListWidget::item:disabled { color: palette(mid); }"
-            )
+            self.style_buttons()
             lay.addWidget(self.grid, 1)
 
             bottom = QHBoxLayout()
@@ -584,8 +577,32 @@ if QObject is not None:
                 self.update_combo()
                 self.update_state()
 
+        def style_buttons(self):
+            """Button colours mixed from the theme's window and text colours,
+            so the outlines show up in light and dark themes alike."""
+            pal = self.palette()
+            bg, fg, hi = pal.window().color(), pal.windowText().color(), pal.highlight().color()
+
+            def mix(t):
+                return QColor(
+                    round(bg.red() + (fg.red() - bg.red()) * t),
+                    round(bg.green() + (fg.green() - bg.green()) * t),
+                    round(bg.blue() + (fg.blue() - bg.blue()) * t),
+                ).name()
+
+            self.grid.setStyleSheet(
+                "QListWidget { border: none; background: transparent; }"
+                f"QListWidget::item {{ border: 2px solid {mix(0.5)}; border-radius: 6px;"
+                f" background: {mix(0.08)}; color: {fg.name()}; }}"
+                f"QListWidget::item:hover {{ border-color: {hi.name()}; background: {mix(0.14)}; }}"
+                f"QListWidget::item:selected {{ background: {mix(0.08)}; color: {fg.name()}; }}"
+                f"QListWidget::item:disabled {{ border-color: {mix(0.22)}; color: {mix(0.35)}; }}"
+            )
+
         def changeEvent(self, event):
             super().changeEvent(event)
+            if event.type() == event.Type.PaletteChange:
+                self.style_buttons()
             if event.type() == event.Type.ActivationChange and self.isActiveWindow():
                 self.reload()
 
