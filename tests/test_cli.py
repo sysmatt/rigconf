@@ -282,7 +282,52 @@ def test_tuner_switch_shows_in_dry_run(tmp_path, monkeypatch, capsys):
         r.state["EX030105"] = "0"
         capsys.readouterr()
         main(["apply", "-n", "external"])
-        assert "001 -> 001  set last, after the tuner switch" in capsys.readouterr().out
+        assert "001 (ON) -> 001 (ON)  set last, after the tuner switch" in capsys.readouterr().out
         assert r.writes == []
     finally:
         r.close()
+
+
+def test_values_are_explained_in_files_and_output(radio, capsys):
+    radio.state.update({"EX030105": "1", "EX010104": "0300"})  # TUNER SELECT, AGC FAST DELAY
+    main(["discover"])
+    items = store.items_path("dx10").read_text()
+    assert "# 0: INT 1: EXT1 2: EXT2 3: EXT3" in items  # choices, for hand edits
+    main(["capture", "a"])
+    text = store.profile_path("dx10", "a").read_text()
+    assert "# TUNER SELECT: EXT1" in text
+    assert "# AGC FAST DELAY: 300 msec" in text
+    assert "# RF power: 100 W" in text and "# Antenna tuner: OFF" in text
+    assert "# AF TREBLE GAIN\n" in text  # nothing to add when the number says it all
+
+    radio.state["EX030105"] = "2"
+    capsys.readouterr()
+    assert main(["diff", "a"]) == 1
+    assert "radio=2 (EXT2)  profile=1 (EXT1)" in capsys.readouterr().out
+    main(["apply", "a"])
+    assert "2 (EXT2) -> 1 (EXT1)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("radio_key, key, value, means", [
+    ("ftdx10", "EX010107", "05", "300 Hz"),     # stepped run: 01: 100 Hz ~ 19: 1000 Hz
+    ("ftdx10", "EX010107", "00", "OFF"),
+    ("ftdx10", "EX020203", "30", "3.0"),        # sent scaled: 2.5 ~ 4.5 as 25 ~ 45
+    ("ftdx10", "EX010320", "12", "100.0 Hz"),   # CTCSS tone
+    ("ftdx10", "EX010214", "1000", "MCVR"),
+    ("ftdx10", "EX010214", "0050", "FIX 50"),
+    ("ftdx10", "EX030114", "+05", "+5 kHz"),
+    ("ftdx10", "EX030202", "-10", None),        # a plain number needs no comment
+    ("ftdx10", "PR0", "1", "OFF"),              # FTDX10: 1 = OFF, 2 = ON
+    ("ft891", "PR0", "1", "ON"),                # FT-891: 0 = OFF, 1 = ON
+    ("ftdx10", "FA", "014074000", "14.074 MHz"),
+    ("ft991a", "EX057", "0300", "300 msec"),    # "(P2 = 0030 ~ 3000, 10 msec/step)"
+    ("ft991a", "EX064", "-0500", "-500 Hz"),
+    ("ft991a", "EX015", "000", "OFF"),
+    ("ft991a", "EX141", "2", "EXTERNAL"),
+    ("ft891", "EX0803", "-0500", "-500 Hz"),   # "(10 Hz/steps)" after the range
+    ("ft891", "EX1507", "10", "2400 Hz"),
+])
+def test_meanings(radio_key, key, value, means):
+    from rigconf.meanings import describe
+
+    assert describe(radio_key, key, value) == means

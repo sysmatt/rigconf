@@ -2,7 +2,7 @@ import argparse
 import os
 import sys
 
-from . import detect, engine, radios, store
+from . import detect, engine, meanings, radios, store
 from .cat import CatError
 
 
@@ -79,12 +79,12 @@ def print_changes(result):
     labels = {c.key: c.label for c in result.changes}
     if result.dry_run:
         for c in result.changes:
-            print(fmt_row(c.key, labels, f"{c.old} -> {c.new}", c.note).rstrip())
+            print(fmt_row(c.key, labels, f"{c.old_text} -> {c.new_text}", c.note).rstrip())
     else:
         if result.snapshot:
             print(f"snapshot of previous values: {result.snapshot}")
         for c in result.changes:
-            print(fmt_row(c.key, labels, f"{c.old} -> {c.new}", c.status))
+            print(fmt_row(c.key, labels, f"{c.old_text} -> {c.new_text}", c.status))
     print(result.summary)
 
 
@@ -199,7 +199,7 @@ def cmd_diff(args):
     diffs = engine.diff(rig, args.name, only=args.only, exclude=args.exclude, rep=REP)
     labels = {c.key: c.label for c in diffs}
     for c in diffs:
-        print(fmt_row(c.key, labels, f"radio={c.old}", f"profile={c.new}"))
+        print(fmt_row(c.key, labels, f"radio={c.old_text}", f"profile={c.new_text}"))
     print(f"{len(diffs)} difference(s)" if diffs else "radio matches profile")
     return 1 if diffs else 0
 
@@ -216,7 +216,8 @@ def cmd_show(args):
     for k, v in meta.items():
         print(f"  {k}: {v}")
     for k, v in settings.items():
-        print(fmt_row(k, labels, v))
+        means = meanings.describe(rig.radio, k, v)
+        print(fmt_row(k, labels, f"{v} ({means})" if means else v))
 
 
 def cmd_list(args):

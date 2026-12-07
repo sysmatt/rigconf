@@ -14,7 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import detect, radios, sections, store
+from . import detect, meanings, radios, sections, store
 from .cat import CatError, Rig, Unsupported
 
 
@@ -187,9 +187,20 @@ PROFILE_HEADER = (
     "\n"
     "`rigconf apply {name}` writes these values to the radio, changing only\n"
     "the ones that differ. Delete any line, or a whole block, that this profile\n"
-    "shouldn't touch. After each value is the radio's menu name; each block's\n"
-    "heading names the menu and the @section that selects it with --only."
+    "shouldn't touch. After each value is the radio's menu name and what the\n"
+    "value means (`rigconf discover` lists every item's choices in items.toml).\n"
+    "Each block's heading names the menu and the @section that selects it\n"
+    "with --only."
 )
+
+
+def comments(radio, labels, settings):
+    """Trailing comments for a settings file: "TUNER SELECT: EXT1"."""
+    out = {}
+    for k, v in settings.items():
+        label, means = labels.get(k, ""), meanings.describe(radio, k, v)
+        out[k] = f"{label}: {means}" if label and means else label or means or ""
+    return out
 
 
 def write_profile(rig, name, meta, settings, labels=None):
@@ -201,7 +212,7 @@ def write_profile(rig, name, meta, settings, labels=None):
         PROFILE_HEADER.format(name=name, rig=rig.name, radio=rig.model.name),
         meta,
         settings,
-        labels,
+        comments(rig.radio, labels, settings),
         heading=rig.model.heading,
     )
     return path
@@ -281,6 +292,21 @@ class Change:
     error: str = None
     waited: float = 0.0  # extra seconds the radio took to show the new value
     note: str = ""  # why this change is handled specially
+    old_means: str = None  # what the values mean, e.g. "EXT1"
+    new_means: str = None
+
+    def explain(self, radio):
+        self.old_means = meanings.describe(radio, self.key, self.old)
+        self.new_means = meanings.describe(radio, self.key, self.new)
+        return self
+
+    @property
+    def old_text(self):
+        return f"{self.old} ({self.old_means})" if self.old_means else self.old
+
+    @property
+    def new_text(self):
+        return f"{self.new} ({self.new_means})" if self.new_means else self.new
 
     @property
     def ok(self):
@@ -338,12 +364,15 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
             for k, v in settings.items() if k in current and current[k] != v
         ]
         tuner = tuner_last(radio, settings, current, result.changes, labels)
+        for c in result.changes:
+            c.explain(rig.radio)
         if not result.changes or dry_run:
             return result
         if snapshot:
             meta = {"rig": rig.name, "radio": rig.radio, "saved": store.now(), "before": str(source)}
             result.snapshot = store.write_snapshot(
-                rig.name, meta, {c.key: c.old for c in result.changes}, labels, radio.heading
+                rig.name, meta, old := {c.key: c.old for c in result.changes},
+                comments(rig.radio, labels, old), radio.heading
             )
         if tuner and tuner.old != radios.tuner_off(tuner.old):
             try:
@@ -484,7 +513,7 @@ def diff(rig, name, *, only=(), exclude=(), rep=QUIET):
     with rig.open() as r:
         current = read_all(r, keys, rep)
     return [
-        Change(k, labels.get(k, ""), current[k], radios.normalize(k, p.settings[k]))
+        Change(k, labels.get(k, ""), current[k], radios.normalize(k, p.settings[k])).explain(rig.radio)
         for k in keys if k in current and current[k] != radios.normalize(k, p.settings[k])
     ]
 
@@ -580,13 +609,15 @@ def discover(rig, *, force=False, rep=QUIET):
     store.write_settings(
         path,
         f"Every setting rigconf reads and writes on {rig.name} ({radio.name}), in the order\n"
-        "they are applied. Each line is  KEY = \"label\" .\n"
+        "they are applied. Each line is  KEY = \"label\"  followed by the values the\n"
+        "CAT manual lists for it (a handy reference when editing a profile by hand).\n"
         "\n"
         "Labels are the radio's menu names from the CAT manual; edit them freely.\n"
         "Delete a line and rigconf won't touch that setting again. Re-running\n"
         "`rigconf discover` keeps your labels.",
         {"rig": rig.name, "radio": rig.radio, "id": rid, "discovered": store.now()},
         items,
+        {k: meanings.allowed(rig.radio, k) or "" for k in items},
         heading=radio.heading,
     )
     return DiscoverResult(path, len(menus), len(core))

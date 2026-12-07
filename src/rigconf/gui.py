@@ -655,7 +655,7 @@ if QObject is not None:
             n = len(res.changes)
             if res.dry_run:
                 self.say(f"{label}: {res.summary}")
-                cols = [("Radio now", lambda c: c.old), ("Would become", lambda c: c.new)]
+                cols = [("Radio now", lambda c: c.old_text), ("Would become", lambda c: c.new_text)]
                 if n:
                     ChangesDialog(self, f"Dry run: {label}", f"{label} would change {n} setting(s):",
                                   res.changes, cols, warnings=job.warnings).exec()
@@ -667,7 +667,7 @@ if QObject is not None:
                 self.undo_btn.setText("Undo")
                 self.undo_btn.show()
             if res.failures:
-                cols = [("Was", lambda c: c.old), ("Wanted", lambda c: c.new), ("Result", lambda c: c.status)]
+                cols = [("Was", lambda c: c.old_text), ("Wanted", lambda c: c.new_text), ("Result", lambda c: c.status)]
                 ChangesDialog(self, "Apply problems", text, res.changes, cols, warnings=job.warnings).exec()
 
         # --- actions ------------------------------------------------------------
@@ -796,7 +796,7 @@ if QObject is not None:
                     self.say(f"{name}: radio matches profile")
                     return
                 self.say(f"{name}: {len(diffs)} difference(s)")
-                cols = [("Radio", lambda c: c.old), ("Profile", lambda c: c.new)]
+                cols = [("Radio", lambda c: c.old_text), ("Profile", lambda c: c.new_text)]
                 dlg = ChangesDialog(self, f"Diff: {name}", f"{len(diffs)} setting(s) differ from {name}:",
                                     diffs, cols, apply_label="Apply profile", warnings=job.warnings)
                 if dlg.exec():

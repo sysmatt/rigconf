@@ -113,16 +113,24 @@ note = "hexbeam via tuner"
 
 [settings]
 
-# --- OPERATION SETTING > GENERAL  (@general) ---
-EX030105 = "1"    # TUNER SELECT
+# --- RADIO SETTING > MODE SSB  (@ssb) ---
+EX010104 = "0300"  # AGC FAST DELAY: 300 msec
+EX010107 = "05"    # LCUT FREQ: 300 Hz
 
-# --- OPERATION SETTING > TX GENERAL  (@tx) ---
-EX030401 = "100"  # HF MAX POWER
+# --- OPERATION SETTING > GENERAL  (@general) ---
+EX030105 = "1"     # TUNER SELECT: EXT1
 
 # --- Front panel  (@rx, @tx, @tuner, @power) ---
-PC = "100"        # RF power
-AC = "001"        # Antenna tuner
+PC = "100"         # RF power: 100 W
+AC = "001"         # Antenna tuner: ON
 ```
+
+Each comment gives the menu name and what the value means, taken from the
+CAT manual. A plain number with no unit (a gain of `050`) gets no
+explanation, as it needs none. To see the choices for a setting, look it up
+in the rig's `items.toml`. Each line there lists the values the manual
+allows, e.g. `EX030105 = "TUNER SELECT"  # 0: INT 1: EXT1 2: EXT2 3: EXT3`.
+`apply`, `diff` and the GUI show values the same way: `2 (EXT2) -> 1 (EXT1)`.
 
 - **`apply` only writes keys that are in the file.** Trim a profile down to
   just the settings that change between antennas, and applying it leaves
@@ -136,7 +144,32 @@ AC = "001"        # Antenna tuner
   to change** into `~/.local/state/rigconf/<rig>/snapshots/`. `undo`
   restores the latest snapshot, and running it again flips back.
 - **Every write is read back.** Rejected or clamped values are reported,
-  and `apply` exits non-zero.
+  and `apply` exits non-zero. Some settings switch relays and take a moment
+  to show their new value. rigconf re-reads for up to 1.5 s before calling
+  one a failure, and the line then says e.g. `ok (took 0.3s)`.
+
+### Switching tuners
+
+When a profile changes TUNER SELECT (internal ↔ external), the radio turns
+the tuner off by itself and briefly refuses tuner commands while it switches
+over. So when TUNER SELECT changes, `apply` does this:
+
+1. turns the tuner off,
+2. writes the other settings, including TUNER SELECT,
+3. writes the profile's tuner on/off state last, even if it already matched
+   before the switch. It then watches the tuner until it has held that state
+   for 2 s, writing it again if the radio drops it (giving up after 8 s).
+
+That apply takes a few seconds longer, and the tuner line looks like this:
+
+```
+AC  Antenna tuner  001 -> 001  ok (set last, after the tuner switch; written 2x, 2.8s)
+```
+
+`001 -> 001` and `written 2x` are normal. They mean the radio turned the
+tuner off after the switch and rigconf turned it back on. rigconf never
+writes the value that starts a tune cycle, so applying a profile never
+transmits.
 
 Other commands: `list`, `show NAME`, `apply -n` (dry run), and
 `raw ID PC EX010101` for poking at the radio directly.
