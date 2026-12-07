@@ -143,6 +143,11 @@ class Radio:
             out.setdefault(name, []).extend(k for k in hits if k not in out[name])
         return {name: (SECTION_HELP.get(name, ""), tuple(pats)) for name, pats in out.items()}
 
+    def tuner_select_keys(self):
+        """The TUNER SELECT menu item(s). Changing one makes the radio turn the
+        tuner (AC) off, and AC writes are refused while it switches over."""
+        return {k for k, (label, _) in self.menus.items() if label == "TUNER SELECT"}
+
     def menu_key(self, parts):
         return "EX" + "".join(f"{p:0{lv.digits}d}" for p, lv in zip(parts, self.menu_levels))
 
@@ -252,14 +257,9 @@ def normalize(key, value):
     return value
 
 
-def write_first(key, value):
-    """Whether a change has to be written before all the others.
-
-    Turning the internal tuner off (AC xx0) is refused once TUNER SELECT is
-    set to an external tuner, so it goes before the menu writes. Turning it
-    on stays last: it needs TUNER SELECT = INT first.
-    """
-    return key == "AC" and value.endswith("0")
+def tuner_off(value):
+    """AC value with the tuner off, e.g. 001 -> 000."""
+    return value[:-1] + "0"
 
 
 def get(name):

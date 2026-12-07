@@ -211,38 +211,64 @@ def test_real_mismatch_still_reported_after_waiting(tmp_path, monkeypatch, capsy
 
 
 class TunerRadio(FakeRadio):
-    """Models the FTDX10: with an external tuner selected (EX030105 = 2) the
-    radio refuses AC writes, and turns the internal tuner off by itself a
-    little later."""
+    """Models the FTDX10: changing TUNER SELECT (EX030105) turns the tuner
+    off a moment later, and AC writes are refused for a second while the
+    radio switches over."""
+
+    busy_until = 0.0
 
     def _handle(self, cmd):
-        if cmd.startswith("AC") and len(cmd) > 2 and self.state["EX030105"] == "2":
+        import time
+
+        if cmd.startswith("AC") and len(cmd) > 2 and time.monotonic() < self.busy_until:
             self._reply("?;")
             return
+        before = self.state.get("EX030105")
         super()._handle(cmd)
-        if cmd == "EX0301052":
+        if cmd.startswith("EX030105") and len(cmd) > 8 and self.state["EX030105"] != before:
             import threading
-            threading.Timer(2.0, self.state.__setitem__, ("AC", "000")).start()
+
+            self.busy_until = time.monotonic() + 1.0
+            threading.Timer(0.3, self.state.__setitem__, ("AC", "000")).start()
 
 
-def test_tuner_off_is_written_before_switching_to_external(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("start_ac", ["001", "000"])
+def test_tuner_state_is_restored_after_switching_tuners(tmp_path, monkeypatch, capsys, start_ac):
     monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
-    r = TunerRadio({**MENUS, **CORE, "EX030105": "2", "AC": "000"})
+    r = TunerRadio({**MENUS, **CORE, "EX030105": "2", "AC": "001"})
     (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
     try:
         main(["discover"])
-        main(["capture", "external"])
-        r.state.update({"EX030105": "0", "AC": "001"})  # now on the internal tuner
-        main(["capture", "internal"])
+        main(["capture", "external"])  # external tuner, on
+        r.state.update({"EX030105": "0", "AC": start_ac})  # internal tuner
         r.writes.clear()
         capsys.readouterr()
 
         assert main(["apply", "external"]) == 0
-        assert "FAILED" not in capsys.readouterr().out
-        assert r.writes == [("AC", "000"), ("EX030105", "2")]
+        out = capsys.readouterr().out
+        assert "FAILED" not in out and "MISMATCH" not in out
+        assert r.state["AC"] == "001" and r.state["EX030105"] == "2"
+        # tuner off (if it was on), switch tuners, then tuner on last
+        expected = ([("AC", "000")] if start_ac == "001" else []) + [("EX030105", "2"), ("AC", "001")]
+        assert r.writes == expected
 
-        r.writes.clear()
-        assert main(["apply", "internal"]) == 0  # the other way: select first, then tuner on
-        assert r.writes == [("EX030105", "0"), ("AC", "001")]
+        assert main(["undo"]) == 0
+        assert r.state["EX030105"] == "0" and r.state["AC"] == start_ac
+    finally:
+        r.close()
+
+
+def test_tuner_switch_shows_in_dry_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    r = TunerRadio({**MENUS, **CORE, "EX030105": "2", "AC": "001"})
+    (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
+    try:
+        main(["discover"])
+        main(["capture", "external"])
+        r.state["EX030105"] = "0"
+        capsys.readouterr()
+        main(["apply", "-n", "external"])
+        assert "001 -> 001  set last, after the tuner switch" in capsys.readouterr().out
+        assert r.writes == []
     finally:
         r.close()

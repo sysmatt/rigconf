@@ -77,8 +77,9 @@ def test_click_applies_and_undo_puts_it_back(win, radio):
     radio.writes.clear()
     win.clicked(item(win, "hexbeam"))
     wait(win)
-    assert sorted(radio.writes) == [("EX030105", "1"), ("PC", "100")]
-    assert "2/2 change(s) applied" in win.status_text.text()
+    # TUNER SELECT changed, so the tuner state (AC, off here) is set again last
+    assert sorted(radio.writes) == [("AC", "000"), ("EX030105", "1"), ("PC", "100")]
+    assert "3/3 change(s) applied" in win.status_text.text()
     assert win.undo_btn.isVisible() or not win.undo_btn.isHidden()
 
     win.undo()
@@ -95,7 +96,7 @@ def test_apply_only_a_section(win, radio):
     radio.writes.clear()
     win.apply("hexbeam", only=["@tuner"])
     wait(win)
-    assert radio.writes == [("EX030105", "1")]
+    assert radio.writes == [("EX030105", "1"), ("AC", "000")]
 
 
 def test_diff_and_dry_run_write_nothing(win, radio, monkeypatch):

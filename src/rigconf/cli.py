@@ -79,7 +79,7 @@ def print_changes(result):
     labels = {c.key: c.label for c in result.changes}
     if result.dry_run:
         for c in result.changes:
-            print(fmt_row(c.key, labels, f"{c.old} -> {c.new}"))
+            print(fmt_row(c.key, labels, f"{c.old} -> {c.new}", c.note).rstrip())
     else:
         if result.snapshot:
             print(f"snapshot of previous values: {result.snapshot}")

@@ -280,6 +280,7 @@ class Change:
     actual: str = None  # read back after writing
     error: str = None
     waited: float = 0.0  # extra seconds the radio took to show the new value
+    note: str = ""  # why this change is handled specially
 
     @property
     def ok(self):
@@ -290,7 +291,7 @@ class Change:
         if self.error:
             return f"FAILED: {self.error}"
         if self.actual is None:
-            return ""
+            return self.note
         if not self.ok:
             return f"MISMATCH, radio reads {self.actual!r}"
         return f"ok (took {self.waited:.1f}s)" if self.waited else "ok"
@@ -334,8 +335,7 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
             Change(k, labels.get(k, ""), current[k], v)
             for k, v in settings.items() if k in current and current[k] != v
         ]
-        # Stable sort: everything else keeps items.toml order.
-        result.changes.sort(key=lambda c: not radios.write_first(c.key, c.new))
+        tuner = tuner_last(radio, settings, current, result.changes, labels)
         if not result.changes or dry_run:
             return result
         if snapshot:
@@ -343,10 +343,18 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
             result.snapshot = store.write_snapshot(
                 rig.name, meta, {c.key: c.old for c in result.changes}, labels, radio.heading
             )
+        if tuner and tuner.old != radios.tuner_off(tuner.old):
+            try:
+                r.set("AC", radios.tuner_off(tuner.old))
+            except CatError as e:
+                rep.warn(f"  couldn't turn the tuner off before switching tuners: {e}")
         written = {}
         for i, c in enumerate(result.changes, 1):
             rep.progress(i, len(result.changes), "writing")
             written[c.key] = time.monotonic()
+            if c is tuner:
+                write_patiently(r, c)
+                continue
             try:
                 c.actual = radios.normalize(c.key, r.set(c.key, c.new))
             except CatError as e:
@@ -366,6 +374,45 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
                 c.actual, c.error = actual, None
                 c.waited = time.monotonic() - written[c.key]
     return result
+
+
+def tuner_last(radio, settings, current, changes, labels):
+    """When TUNER SELECT changes, the radio turns the tuner off by itself and
+    refuses AC writes while it switches over. So: tuner off first, the other
+    settings, then the profile's tuner state last, written even if it matched
+    to begin with. Moves (or adds) the AC change to the end of CHANGES and
+    returns it, or None if no tuner switch is involved."""
+    if "AC" not in settings or "AC" not in current:
+        return None
+    if not any(c.key in radio.tuner_select_keys() for c in changes):
+        return None
+    tuner = next((c for c in changes if c.key == "AC"), None)
+    if tuner:
+        changes.remove(tuner)
+    else:
+        tuner = Change("AC", labels.get("AC", ""), current["AC"], settings["AC"])
+    tuner.note = "set last, after the tuner switch"
+    changes.append(tuner)
+    return tuner
+
+
+TUNER_WAIT = 4.0  # seconds to keep trying AC after a tuner switch
+
+
+def write_patiently(r, change, wait=TUNER_WAIT, sleep=time.sleep):
+    """Write CHANGE, retrying while the radio refuses it or reads back otherwise."""
+    start = time.monotonic()
+    while True:
+        try:
+            change.actual, change.error = radios.normalize(change.key, r.set(change.key, change.new)), None
+        except CatError as e:
+            change.error = str(e)
+        if change.ok:
+            change.waited = round(time.monotonic() - start, 1) if time.monotonic() - start > 0.2 else 0.0
+            return
+        if time.monotonic() - start > wait:
+            return
+        sleep(0.25)
 
 
 # Some settings (TUNER SELECT, tuner on/off) switch relays, and the radio
