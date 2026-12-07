@@ -331,3 +331,40 @@ def test_meanings(radio_key, key, value, means):
     from rigconf.meanings import describe
 
     assert describe(radio_key, key, value) == means
+
+
+VFO = {"MD0": "2", "FA": "014074000", "NA0": "0", "SH0": "012", "FB": "007074000", "ST": "0"}
+
+
+def test_vfo_a_and_b_captured_only_when_asked_and_written_last(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    r = FakeRadio({**MENUS, **CORE, **VFO})  # no MD1/NA1/SH1, like the smaller radios
+    (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
+    try:
+        main(["discover"])
+        err = capsys.readouterr().err
+        items = store.load_items("dx10")
+        assert {"FB", "ST", "SH0"} <= set(items) and "MD1" not in items
+        assert "MD1" not in err  # optional keys are dropped quietly
+
+        main(["capture", "plain"])
+        main(["capture", "ft8", "--with-vfo"])
+        main(["capture", "tune", "--only", "@vfo"])
+        _, plain = store.read_settings(store.profile_path("dx10", "plain"))
+        _, ft8 = store.read_settings(store.profile_path("dx10", "ft8"))
+        _, tune = store.read_settings(store.profile_path("dx10", "tune"))
+        assert not set(VFO) & set(plain)
+        assert set(VFO) <= set(ft8) and "PC" in ft8
+        assert set(tune) == set(VFO)
+        text = store.profile_path("dx10", "tune").read_text()
+        assert "# VFO-B frequency: 7.074 MHz" in text and "# Split: OFF" in text
+        assert "(@vfo)" in text
+
+        r.state.update({"SH0": "008", "MD0": "1", "FB": "014074000", "PC": "050", "NA0": "1"})
+        r.writes.clear()
+        main(["apply", "ft8"])
+        # front panel first, then mode, narrow, width, VFO-B: the radio's order
+        assert [k for k, _ in r.writes] == ["PC", "MD0", "NA0", "SH0", "FB"]
+        assert main(["diff", "ft8"]) == 0
+    finally:
+        r.close()

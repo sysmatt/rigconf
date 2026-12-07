@@ -18,14 +18,21 @@ class Core:
     key: str
     label: str
     vfo: bool = False  # frequency/mode-ish; left out of profiles unless asked
+    optional: bool = False  # not on every model; discover drops it quietly
 
 
-# Order matters on restore: mode before width, etc.
+# Order matters on restore, and apply keeps it for the @vfo keys: mode
+# before frequency, then narrow, then width (mode and narrow reset the width).
 NEWCAT_CORE = [
     Core("MD0", "Mode", vfo=True),
     Core("FA", "VFO-A frequency", vfo=True),
-    Core("SH0", "IF width", vfo=True),
     Core("NA0", "Narrow", vfo=True),
+    Core("SH0", "IF width", vfo=True),
+    Core("MD1", "VFO-B mode", vfo=True, optional=True),
+    Core("FB", "VFO-B frequency", vfo=True),
+    Core("NA1", "VFO-B narrow", vfo=True, optional=True),
+    Core("SH1", "VFO-B IF width", vfo=True, optional=True),
+    Core("ST", "Split", vfo=True, optional=True),
     Core("PC", "RF power"),
     Core("AC", "Antenna tuner"),
     Core("PA0", "Preamp / IPO"),
@@ -76,11 +83,11 @@ SECTION_HELP = {
     "rx": "RX front panel: preamp, attenuator, RF gain, AGC, NB, NR, notch",
     "tuner": "antenna tuner on/off and TUNER SELECT",
     "power": "RF power and per-band max power",
-    "vfo": "frequency, mode, width (only captured with --with-vfo)",
+    "vfo": "VFO A and B frequency, mode, width, split (only captured with --with-vfo)",
 }
 
 CORE_SECTIONS = {
-    "vfo": ("MD0", "FA", "SH0", "NA0"),
+    "vfo": ("MD0", "FA", "NA0", "SH0", "MD1", "FB", "NA1", "SH1", "ST"),
     "rx": ("PA0", "RA0", "RG0", "GT0", "NB0", "NR0", "BC0"),
     "tx": ("PC", "MG", "PR0", "VX"),
     "agc": ("GT0",),
@@ -125,7 +132,7 @@ class Radio:
         core = {c.key: c for c in self.core}
         if key in core:
             if core[key].vfo:
-                return "Frequency / mode / width  (@vfo)"
+                return "VFO A / B: frequency, mode, width, split  (@vfo)"
             return "Front panel  (@rx, @tx, @tuner, @power)"
         if g := self.group(key):
             return f"{g.title}  (@{g.section})"

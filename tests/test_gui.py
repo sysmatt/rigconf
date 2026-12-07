@@ -234,3 +234,52 @@ def test_right_click_menu(win, monkeypatch):
     assert seen["top"][:4] == ["Apply", "Apply only", "Diff…", "Dry run…"]
     assert "Delete…" in seen["top"]
     assert "@tuner  (2)" in seen["only"]  # TUNER SELECT is also in @general
+
+
+def test_capture_dialog_vfo_box(win, radio, monkeypatch):
+    radio.state.update({"FB": "007074000", "ST": "0"})
+    main(["discover"])
+    win.reload()
+    picks = iter([(True, True), (False, True)])  # (everything, vfo)
+
+    def fake_exec(dlg):
+        everything, vfo = next(picks)
+        assert all(dlg.sections.item(i).data(Qt.UserRole) != "vfo" for i in range(dlg.sections.count()))
+        dlg.name.setText("all" if everything else "tune")
+        dlg.everything.setChecked(everything)
+        dlg.vfo.setChecked(vfo)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(gui.CaptureDialog, "exec", fake_exec)
+    win.capture()
+    wait(win)
+    win.capture()
+    wait(win)
+    _, everything = store.read_settings(store.profile_path("dx10", "all"))
+    _, tune = store.read_settings(store.profile_path("dx10", "tune"))
+    assert {"FA", "FB", "MD0", "ST", "PC"} <= set(everything)
+    assert set(tune) == {"FA", "FB", "MD0", "ST"}
+
+
+def test_button_color(win, radio, monkeypatch):
+    assert gui.color_value("43A047") == "#43a047" and gui.color_value("#zzzzzz") is None
+    dlg = gui.PropertiesDialog(win, win.profiles["hexbeam"])
+    dlg.color.swatches[gui.COLORS["Green"]].click()
+    assert dlg.values()["color"] == gui.COLORS["Green"]
+    dlg.color.hex.setText("#123456")
+    dlg.color.typed("#123456")
+    assert dlg.values()["color"] == "#123456"
+    assert not any(b.isChecked() for b in dlg.color.swatches.values())
+    engine.set_profile_meta(win.rig, "hexbeam", **dlg.values())
+    win.reload()
+    assert item(win, "hexbeam").data(gui.COLOR_ROLE) == "#123456"
+    win.grid.grab()  # paints every button through the delegate
+
+    # kept by Update from radio; cleared with None from the right-click menu
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    win.recapture("hexbeam")
+    wait(win)
+    assert win.profiles["hexbeam"].meta["color"] == "#123456"
+    win.set_color("hexbeam", None)
+    assert "color" not in win.profiles["hexbeam"].meta
+    assert item(win, "hexbeam").data(gui.COLOR_ROLE) is None

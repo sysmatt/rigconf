@@ -285,7 +285,7 @@ def main(argv=None):
     sp = sub.add_parser("capture", help="radio -> profile: read the radio's settings into profile NAME")
     sp.add_argument("name")
     sp.add_argument("-f", "--force", action="store_true", help="overwrite an existing profile")
-    sp.add_argument("--with-vfo", action="store_true", help="also capture frequency, mode and width")
+    sp.add_argument("--with-vfo", action="store_true", help="also capture VFO A and B frequency, mode and width, and split")
     sp.add_argument("-m", "--note", help="free-text note stored in the profile")
     filters(sp)
     sp.set_defaults(fn=cmd_capture)

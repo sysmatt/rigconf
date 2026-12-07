@@ -10,11 +10,14 @@ import threading
 
 try:
     from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
-    from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPixmap, QRegularExpressionValidator
+    from PySide6.QtGui import (
+        QAction, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QRegularExpressionValidator,
+    )
     from PySide6.QtWidgets import (
-        QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-        QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
-        QMenu, QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+        QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
+        QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QPushButton, QStyle,
+        QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     QObject = None
@@ -25,6 +28,32 @@ from .cat import CatError
 SETUP = "\x00setup"  # combo item data for "Set up radios…"
 POLL_MS = 2500
 NAME_RX = r"[A-Za-z0-9_.-]+"
+HEX_RX = r"#?[0-9A-Fa-f]{6}"
+
+# The button colors offered in Properties and the right-click menu. Any other
+# color can be picked or typed as #rrggbb.
+COLORS = {
+    "Red": "#e53935",
+    "Orange": "#fb8c00",
+    "Yellow": "#fdd835",
+    "Green": "#43a047",
+    "Cyan": "#00acc1",
+    "Blue": "#1e88e5",
+    "Purple": "#8e24aa",
+    "Pink": "#d81b60",
+}
+
+
+def color_value(text):
+    """'#rrggbb' for a color given as #rrggbb / rrggbb (or a name in a
+    hand-edited file), else None."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if not text.startswith("#") and len(text) == 6:
+        text = "#" + text
+    c = QColor(text)
+    return c.name() if c.isValid() else None
 
 
 def describe(e):
@@ -53,7 +82,109 @@ def dot(color):
     return QIcon(pm)
 
 
+def mix(a, b, t):
+    """Color T of the way from A to B."""
+    return QColor(
+        round(a.red() + (b.red() - a.red()) * t),
+        round(a.green() + (b.green() - a.green()) * t),
+        round(a.blue() + (b.blue() - a.blue()) * t),
+    )
+
+
 if QObject is not None:
+
+    COLOR_ROLE = Qt.UserRole + 1
+
+    class ButtonDelegate(QStyledItemDelegate):
+        """Draws each profile as a button: a 2 px outline and a faint face,
+        mixed from the theme's colors so they show in light and dark themes,
+        or from the profile's own color. Text stays in the theme's text color."""
+
+        def paint(self, painter, option, index):
+            pal = option.palette
+            bg, fg, hi = pal.window().color(), pal.windowText().color(), pal.highlight().color()
+            enabled = bool(option.state & QStyle.State_Enabled)
+            hover = bool(option.state & QStyle.State_MouseOver) and enabled
+            own = index.data(COLOR_ROLE)
+            if own:
+                own = QColor(own)
+                border, face = own, mix(bg, own, 0.28 if hover else 0.18)
+            else:
+                border, face = mix(bg, fg, 0.5), mix(bg, fg, 0.14 if hover else 0.08)
+            text = fg
+            if hover and not own:
+                border = hi
+            if not enabled:
+                border, face, text = mix(bg, border, 0.45), mix(bg, face, 0.5), mix(bg, fg, 0.35)
+
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            r = option.rect.adjusted(2, 2, -2, -2)
+            painter.setPen(QPen(border, 3 if hover and own else 2))
+            painter.setBrush(face)
+            painter.drawRoundedRect(r, 6, 6)
+            painter.setPen(text)
+            label = option.fontMetrics.elidedText(index.data(Qt.DisplayRole) or "", Qt.ElideRight, r.width() - 8)
+            painter.drawText(r, Qt.AlignCenter, label)
+            painter.restore()
+
+    class ColorPicker(QWidget):
+        """None, the standard colors, a custom pick, or #rrggbb typed in."""
+
+        def __init__(self, color=None, parent=None):
+            super().__init__(parent)
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(3)
+            self.group = QButtonGroup(self)
+            self.swatches = {}
+            for name, value in [("None", None)] + list(COLORS.items()):
+                b = QToolButton()
+                b.setCheckable(True)
+                b.setToolTip(name if value else "No color (theme default)")
+                b.setAutoRaise(True)
+                b.setIcon(dot(value) if value else QIcon())
+                if not value:
+                    b.setText("–")
+                b.clicked.connect(lambda _=False, v=value: self.set_color(v))
+                self.group.addButton(b)
+                self.swatches[value] = b
+                lay.addWidget(b)
+            self.hex = QLineEdit()
+            self.hex.setPlaceholderText("#rrggbb")
+            self.hex.setValidator(QRegularExpressionValidator(HEX_RX))
+            self.hex.setMaximumWidth(90)
+            self.hex.textEdited.connect(self.typed)
+            lay.addWidget(self.hex)
+            pick = QPushButton("Custom…")
+            pick.clicked.connect(self.pick)
+            lay.addWidget(pick)
+            lay.addStretch(1)
+            self.set_color(color_value(color))
+
+        def set_color(self, value):
+            self.value = value
+            self.hex.setText(value or "")
+            self.check_swatch()
+
+        def typed(self, text):
+            self.value = color_value(text) if len(text.lstrip("#")) == 6 else None
+            self.check_swatch()
+
+        def check_swatch(self):
+            b = self.swatches.get(self.value)
+            self.group.setExclusive(False)
+            for sw in self.swatches.values():
+                sw.setChecked(sw is b)
+            self.group.setExclusive(True)
+
+        def pick(self):
+            c = QColorDialog.getColor(QColor(self.value or "#888888"), self, "Button color")
+            if c.isValid():
+                self.set_color(c.name())
+
+        def color(self):
+            return self.value
 
     class Job(QObject):
         """Runs FN(rep) on a thread; signals come back on the GUI thread."""
@@ -134,18 +265,20 @@ if QObject is not None:
             self.tooltip.setPlaceholderText(profile.meta.get("note", ""))
             self.note = QLineEdit(profile.meta.get("note", ""))
             form.addRow("Button text:", self.button)
+            self.color = ColorPicker(profile.meta.get("color"))
             form.addRow("Tooltip:", self.tooltip)
+            form.addRow("Color:", self.color)
             form.addRow("Note:", self.note)
             form.addRow(QLabel(f"{len(profile.settings)} settings in {profile.path}"))
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             buttons.accepted.connect(self.accept)
             buttons.rejected.connect(self.reject)
             form.addRow(buttons)
-            self.resize(460, 0)
+            self.resize(520, 0)
 
         def values(self):
             return {"button": self.button.text().strip(), "tooltip": self.tooltip.text().strip(),
-                    "note": self.note.text().strip()}
+                    "color": self.color.color() or "", "note": self.note.text().strip()}
 
     class CaptureDialog(QDialog):
         """Name a new profile and pick which settings go in it."""
@@ -162,17 +295,26 @@ if QObject is not None:
             self.button = QLineEdit()
             self.button.setPlaceholderText("(the profile name)")
             self.tooltip = QLineEdit()
+            self.color = ColorPicker()
             form.addRow("Profile name:", self.name)
             form.addRow("Button text:", self.button)
             form.addRow("Tooltip:", self.tooltip)
+            form.addRow("Color:", self.color)
             lay.addLayout(form)
 
             lay.addWidget(QLabel("Settings to capture:"))
-            self.everything = QCheckBox("Everything (except frequency / mode / width)")
+            self.everything = QCheckBox("All menu and front-panel settings")
             self.everything.setChecked(True)
             lay.addWidget(self.everything)
+            self.vfo = QCheckBox("Frequency / mode / width (VFO A and B, split)")
+            self.vfo.setToolTip("Applying the profile will retune the radio")
+            self.vfo.setEnabled(any(k in rig.model.sections()["vfo"][1] for k in keys))
+            lay.addWidget(self.vfo)
+            lay.addWidget(QLabel("…or only these sections:"))
             self.sections = QListWidget()
             for name, desc, n in engine.sections_in(rig, keys):
+                if name == "vfo":
+                    continue  # it has its own tick box
                 item = QListWidgetItem(f"@{name}  ({n})  {desc}")
                 item.setData(Qt.UserRole, name)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -197,16 +339,19 @@ if QObject is not None:
             self.ok.setToolTip("a profile with that name exists" if name.lower() in self.existing else "")
 
         def chosen(self):
-            """(name, only patterns or None for everything, meta)."""
-            only = None
+            """(name, only patterns or None for everything, with_vfo, meta)."""
+            only, with_vfo = None, self.vfo.isChecked()
             if not self.everything.isChecked():
                 only = [
                     "@" + self.sections.item(i).data(Qt.UserRole)
                     for i in range(self.sections.count())
                     if self.sections.item(i).checkState() == Qt.Checked
                 ]
-            meta = {"button": self.button.text().strip(), "tooltip": self.tooltip.text().strip()}
-            return self.name.text().strip(), only, meta
+                if with_vfo:
+                    only.append("@vfo")
+            meta = {"button": self.button.text().strip(), "tooltip": self.tooltip.text().strip(),
+                    "color": self.color.color() or ""}
+            return self.name.text().strip(), only, with_vfo, meta
 
     class SetupDialog(QDialog):
         """Find radios, name the new ones, write config.toml, scan them."""
@@ -393,7 +538,10 @@ if QObject is not None:
             self.grid.customContextMenuRequested.connect(self.context_menu)
             self.grid.itemClicked.connect(self.clicked)
             self.grid.model().rowsMoved.connect(lambda *a: QTimer.singleShot(0, self.save_order))
-            self.style_buttons()
+            self.grid.setItemDelegate(ButtonDelegate(self.grid))
+            self.grid.setMouseTracking(True)
+            self.grid.viewport().setAttribute(Qt.WA_Hover)
+            self.grid.setStyleSheet("QListWidget { border: none; background: transparent; }")
             lay.addWidget(self.grid, 1)
 
             bottom = QHBoxLayout()
@@ -494,6 +642,7 @@ if QObject is not None:
                         p = self.profiles[pname]
                         item = QListWidgetItem(p.button)
                         item.setData(Qt.UserRole, pname)
+                        item.setData(COLOR_ROLE, color_value(p.meta.get("color")))
                         item.setTextAlignment(Qt.AlignCenter)
                         tip = p.tooltip
                         if "error" in p.meta:
@@ -577,32 +726,10 @@ if QObject is not None:
                 self.update_combo()
                 self.update_state()
 
-        def style_buttons(self):
-            """Button colours mixed from the theme's window and text colours,
-            so the outlines show up in light and dark themes alike."""
-            pal = self.palette()
-            bg, fg, hi = pal.window().color(), pal.windowText().color(), pal.highlight().color()
-
-            def mix(t):
-                return QColor(
-                    round(bg.red() + (fg.red() - bg.red()) * t),
-                    round(bg.green() + (fg.green() - bg.green()) * t),
-                    round(bg.blue() + (fg.blue() - bg.blue()) * t),
-                ).name()
-
-            self.grid.setStyleSheet(
-                "QListWidget { border: none; background: transparent; }"
-                f"QListWidget::item {{ border: 2px solid {mix(0.5)}; border-radius: 6px;"
-                f" background: {mix(0.08)}; color: {fg.name()}; }}"
-                f"QListWidget::item:hover {{ border-color: {hi.name()}; background: {mix(0.14)}; }}"
-                f"QListWidget::item:selected {{ background: {mix(0.08)}; color: {fg.name()}; }}"
-                f"QListWidget::item:disabled {{ border-color: {mix(0.22)}; color: {mix(0.35)}; }}"
-            )
-
         def changeEvent(self, event):
             super().changeEvent(event)
             if event.type() == event.Type.PaletteChange:
-                self.style_buttons()
+                self.grid.viewport().update()
             if event.type() == event.Type.ActivationChange and self.isActiveWindow():
                 self.reload()
 
@@ -738,11 +865,10 @@ if QObject is not None:
             dlg = CaptureDialog(self, self.rig, list(self.items), self.profiles)
             if not dlg.exec():
                 return
-            name, only, meta = dlg.chosen()
+            name, only, with_vfo, meta = dlg.chosen()
             if only == []:
-                self.say("nothing captured: no sections ticked")
+                self.say("nothing captured: nothing ticked")
                 return
-            with_vfo = only is not None and "@vfo" in only
 
             def done(job, res):
                 path, n = res
@@ -785,6 +911,18 @@ if QObject is not None:
             menu.addSeparator()
             add("Update from radio", lambda: self.recapture(name), usable)
             add("Properties…", lambda: self.properties(name))
+            colors = menu.addMenu("Color")
+            current = color_value(p.meta.get("color"))
+            for cname, value in [("None", None)] + list(COLORS.items()):
+                a = colors.addAction(dot(value) if value else QIcon(), cname)
+                a.setCheckable(True)
+                a.setChecked(value == current)
+                a.triggered.connect(lambda _=False, v=value: self.set_color(name, v))
+            if current and current not in COLORS.values():
+                a = colors.addAction(dot(current), f"Custom {current}")
+                a.setCheckable(True)
+                a.setChecked(True)
+            colors.addAction("Custom…", lambda: self.pick_color(name))
             add("Edit file", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.path))))
             add("Rename…", lambda: self.rename(name))
             add("Delete…", lambda: self.delete(name))
@@ -827,6 +965,19 @@ if QObject is not None:
                 except (Exception, SystemExit) as e:
                     QMessageBox.warning(self, "rigconf", describe(e))
                 self.load_rig()
+
+        def set_color(self, name, value):
+            try:
+                engine.set_profile_meta(self.rig, name, color=value or "")
+            except (Exception, SystemExit) as e:
+                QMessageBox.warning(self, "rigconf", describe(e))
+            self.load_rig()
+
+        def pick_color(self, name):
+            old = color_value(self.profiles[name].meta.get("color")) or "#888888"
+            c = QColorDialog.getColor(QColor(old), self, f"Button color: {name}")
+            if c.isValid():
+                self.set_color(name, c.name())
 
         def rename(self, name):
             dlg = QDialog(self)

@@ -56,7 +56,10 @@ COMMON = {
     "BC0": OFF_ON,
     "NA0": OFF_ON,
     "VX": OFF_ON,
+    "NA1": OFF_ON,
+    "ST": OFF_ON,
 }
+SAME_AS = {"MD1": "MD0", "FB": "FA"}  # VFO-B reads like VFO-A
 
 # The 50 CTCSS tones, in the radios' order (00-49).
 CTCSS = (
@@ -76,6 +79,7 @@ STEPS = re.compile(r"\s*\([^)]*steps?\)")  # "(50 Hz steps)", "(10 Hz/steps)"
 
 def describe(radio, key, value):
     """Meaning of VALUE for KEY on RADIO (a radios.RADIOS key), or None."""
+    key = SAME_AS.get(key, key)
     if key == "AC" and value:
         return {"0": "OFF", "1": "ON", "2": "TUNING"}.get(value[-1])
     if key == "FA" and value.isdigit():
@@ -94,6 +98,7 @@ def describe(radio, key, value):
 
 def allowed(radio, key):
     """The manual's text for KEY's values, e.g. '0: INT 1: EXT1 2: EXT2 3: EXT3'."""
+    key = SAME_AS.get(key, key)
     if key in COMMON or key in CORE.get(radio, {}):
         table = CORE.get(radio, {}).get(key) or COMMON[key]
         return " ".join(f"{k}: {v}" for k, v in table.items())

@@ -252,7 +252,8 @@ def _labels(rig):
 def capture(rig, name, *, keys=None, only=(), exclude=(), with_vfo=False, note=None,
             meta=None, force=False, rep=QUIET):
     """Radio -> profile NAME. KEYS (default: everything in items.toml, without
-    frequency/mode unless WITH_VFO) is narrowed by ONLY/EXCLUDE. Extra META
+    frequency/mode unless WITH_VFO or asked for in ONLY) is narrowed by
+    ONLY/EXCLUDE. Extra META
     fields (button text, tooltip...) are stored as given. Returns (path, count)."""
     labels = store.load_items(rig.name)
     path = store.profile_path(rig.name, name)
@@ -260,7 +261,7 @@ def capture(rig, name, *, keys=None, only=(), exclude=(), with_vfo=False, note=N
         raise SystemExit(f"{path} exists (use --force to overwrite)")
     if keys is None:
         vfo = {c.key for c in rig.model.core if c.vfo}
-        keys = [k for k in labels if with_vfo or k not in vfo]
+        keys = [k for k in labels if with_vfo or only or k not in vfo]
     keys = select(keys, only, exclude, rig.sections)
     with rig.open() as r:
         values = read_all(r, keys, rep)
@@ -363,6 +364,10 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
             Change(k, labels.get(k, ""), current[k], v)
             for k, v in settings.items() if k in current and current[k] != v
         ]
+        # Frequency/mode/width go last, in the radio's order (mode resets the
+        # width), whatever order the profile lists them in.
+        vfo = {c.key: i for i, c in enumerate(radio.core) if c.vfo}
+        result.changes.sort(key=lambda c: vfo.get(c.key, -1))
         tuner = tuner_last(radio, settings, current, result.changes, labels)
         for c in result.changes:
             c.explain(rig.radio)
@@ -600,7 +605,8 @@ def discover(rig, *, force=False, rep=QUIET):
                 r.query(c.key)
                 core.append(c)
             except Unsupported:
-                rep.warn(f"  {c.key} ({c.label}): not supported, left out")
+                if not c.optional:
+                    rep.warn(f"  {c.key} ({c.label}): not supported, left out")
 
     catalog = radio.labels()
     items = {k: old_labels.get(k) or catalog.get(k, "") for k in menus}

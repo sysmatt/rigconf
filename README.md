@@ -136,7 +136,11 @@ allows, e.g. `EX030105 = "TUNER SELECT"  # 0: INT 1: EXT1 2: EXT2 3: EXT3`.
   just the settings that change between antennas, and applying it leaves
   everything else alone.
 - **Frequency, mode and width are left out by default**, so switching
-  antennas doesn't retune the radio. Use `capture --with-vfo` to include them.
+  antennas doesn't retune the radio. Use `capture --with-vfo` to include them
+  (`@vfo`: VFO-A and VFO-B frequency, mode, narrow and width, and split, as
+  far as the radio supports them), or `--only @vfo` for a profile that just
+  tunes the radio. On apply they're written last, mode before frequency and
+  width, because changing the mode resets the width.
 - **`--only` and `--exclude`** take comma-separated globs or `@sections`, on
   `capture`, `apply` and `diff`. For example,
   `rigconf apply ft8 --only @data` or `rigconf capture hexbeam --only @tuner,@power`.
@@ -188,7 +192,7 @@ and `rigconf sections tuner` shows exactly which.
 | `@rx` | preamp, attenuator, RF gain, AGC, NB, NR, notch |
 | `@tuner` | tuner on/off and TUNER SELECT |
 | `@power` | RF power and per-band max power |
-| `@vfo` | frequency, mode, width |
+| `@vfo` | VFO A and B frequency, mode, narrow and width; split |
 
 Define your own in `config.toml`, for all rigs or for one. They can use
 other sections, globs and plain keys:
@@ -219,22 +223,31 @@ those.
   Properties, Edit file, Rename and Delete.
 - **Undo** (bottom right) puts back the values the last apply changed. Press
   it again (**Redo**) to re-apply them.
-- **+ Capture…** reads the radio into a new profile, either everything or just
-  the @sections you tick.
+- **+ Capture…** reads the radio into a new profile: all menu and front-panel
+  settings or just the @sections you tick, plus, if you tick it, frequency /
+  mode / width (VFO A and B, split).
 
 While WSJT-X or another program has the radio's CAT port open, the buttons are
 greyed out and the window names that program. Close it to switch profiles. The
 GUI opens the port only while an action runs.
 
-Button text and tooltip are optional fields in the profile's `[meta]` table
-(set them with **Properties…**, or edit the file by hand). Without them, the
-button shows the profile name and the tooltip shows the capture note:
+Button text, tooltip and color are optional fields in the profile's `[meta]`
+table. Set them with **Properties…** (or when capturing), pick a color quickly
+from the right-click **Color** menu, or edit the file by hand. Without them,
+the button shows the profile name, the tooltip shows the capture note, and the
+button takes the theme's colors:
 
 ```toml
 [meta]
 button  = "Hex 20m"
 tooltip = "Hexbeam, tuner off, 100 W"
+color   = "#43a047"
 ```
+
+The color picker offers eight standard colors (red, orange, yellow, green,
+cyan, blue, purple, pink), a color chooser, or any `#rrggbb` typed in. The
+color is used for the button's outline and a light tint behind its text, so
+the text stays readable in light and dark themes.
 
 The GUI and the CLI share the same files. A profile captured with the CLI
 appears as a new button when the window next gets focus. Button order is
