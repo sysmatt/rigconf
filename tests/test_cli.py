@@ -310,6 +310,11 @@ def test_values_are_explained_in_files_and_output(radio, capsys):
 
 @pytest.mark.parametrize("radio_key, key, value, means", [
     ("ftdx10", "EX010107", "05", "300 Hz"),     # stepped run: 01: 100 Hz ~ 19: 1000 Hz
+    ("ft991a", "MT010", "146520000-012010A030020            ", "146.520 MHz DATA-FM clar -120 Hz DCS ENC/DEC - shift"),
+    ("ft891", "MTP1L", "007074000+0000007000000           ", "7.074 MHz CW-R"),
+    ("ftdx10", "MT001", "", "empty"),
+    ("ftdx10", "FB", "007074000", "7.074 MHz"),
+    ("ftdx10", "MD1", "C", "DATA-U"),
     ("ftdx10", "EX010107", "00", "OFF"),
     ("ftdx10", "EX020203", "30", "3.0"),        # sent scaled: 2.5 ~ 4.5 as 25 ~ 45
     ("ftdx10", "EX010320", "12", "100.0 Hz"),   # CTCSS tone
@@ -366,5 +371,56 @@ def test_vfo_a_and_b_captured_only_when_asked_and_written_last(tmp_path, monkeyp
         # front panel first, then mode, narrow, width, VFO-B: the radio's order
         assert [k for k, _ in r.writes] == ["PC", "MD0", "NA0", "SH0", "FB"]
         assert main(["diff", "ft8"]) == 0
+    finally:
+        r.close()
+
+
+def mem(freq, mode="2", tag=""):
+    """An MT value: frequency, no clarifier, MODE, simplex, TAG."""
+    return f"{freq}+000000{mode}000000{tag:<12}"
+
+
+def test_memory_channels(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
+    r = FakeRadio({**MENUS, **CORE})
+    (tmp_path / "config.toml").write_text(f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n')
+    try:
+        main(["discover"])
+        assert "none answered" in capsys.readouterr().err
+        assert not any(k.startswith("MT") for k in store.load_items("dx10"))
+
+        r.memories.update({"MT001": mem("014074000", "C", "FT8 20"), "MTP1L": mem("007000000")})
+        main(["discover"])
+        assert "+ 117 memory channels (2 in use)" in capsys.readouterr().out
+        items = store.load_items("dx10")
+        assert items["MT001"] == "Memory 001" and items["MTP9U"] == "PMS P9U"
+
+        main(["capture", "plain"])
+        main(["capture", "chans", "--only", "@memories"])
+        _, plain = store.read_settings(store.profile_path("dx10", "plain"))
+        _, chans = store.read_settings(store.profile_path("dx10", "chans"))
+        assert not any(k.startswith("MT") for k in plain)
+        assert chans == {"MT001": mem("014074000", "C", "FT8 20"), "MTP1L": mem("007000000")}  # empties left out
+        text = store.profile_path("dx10", "chans").read_text()
+        assert '# Memory 001: 14.074 MHz DATA-U "FT8 20"' in text and "(@memories)" in text
+        main(["capture", "all", "--with-memories"])
+        _, every = store.read_settings(store.profile_path("dx10", "all"))
+        assert "MT001" in every and "PC" in every
+
+        # a cleared channel is filled again, a changed one put back
+        del r.memories["MT001"]
+        r.memories["MTP1L"] = mem("007074000")
+        r.writes.clear()
+        capsys.readouterr()
+        assert main(["apply", "chans"]) == 0
+        out = capsys.readouterr().out
+        assert '(empty) -> 14.074 MHz DATA-U "FT8 20"' in out
+        assert sorted(k for k, _ in r.writes) == ["MT001", "MTP1L"]
+        assert main(["diff", "chans"]) == 0
+
+        # undo can put MTP1L back but can't empty MT001 again
+        assert main(["undo"]) == 0
+        assert "can't be erased" in capsys.readouterr().err
+        assert r.memories["MTP1L"] == mem("007074000") and "MT001" in r.memories
     finally:
         r.close()

@@ -61,6 +61,16 @@ COMMON = {
 }
 SAME_AS = {"MD1": "MD0", "FB": "FA"}  # VFO-B reads like VFO-A
 
+# Modes as the memory commands (MT) list them; the FTDX10 uses its MD table.
+_MEM_MODES = {"1": "LSB", "2": "USB", "3": "CW", "4": "FM", "5": "AM", "6": "RTTY-LSB", "7": "CW-R",
+              "8": "DATA-LSB", "9": "RTTY-USB", "B": "FM-N", "C": "DATA-USB", "D": "AM-N"}
+MEMORY_MODES = {
+    "ftdx10": CORE["ftdx10"]["MD0"],
+    "ft991a": {**_MEM_MODES, "A": "DATA-FM", "E": "C4FM"},
+    "ft891": _MEM_MODES,
+}
+MEMORY_TONES = {"1": "CTCSS ENC/DEC", "2": "CTCSS ENC", "3": "DCS ENC/DEC", "4": "DCS ENC"}
+
 # The 50 CTCSS tones, in the radios' order (00-49).
 CTCSS = (
     "67.0 69.3 71.9 74.4 77.0 79.7 82.5 85.4 88.5 91.5 94.8 97.4 100.0 103.5 107.2 110.9 114.8 118.8 "
@@ -80,11 +90,12 @@ STEPS = re.compile(r"\s*\([^)]*steps?\)")  # "(50 Hz steps)", "(10 Hz/steps)"
 def describe(radio, key, value):
     """Meaning of VALUE for KEY on RADIO (a radios.RADIOS key), or None."""
     key = SAME_AS.get(key, key)
+    if key.startswith("MT") and len(key) == 5:
+        return memory(radio, value)
     if key == "AC" and value:
         return {"0": "OFF", "1": "ON", "2": "TUNING"}.get(value[-1])
     if key == "FA" and value.isdigit():
-        mhz = f"{int(value) / 1e6:.6f}".rstrip("0")
-        return mhz + "0" * (3 - len(mhz.split(".")[1])) + " MHz"
+        return frequency(value)
     if key == "PC" and value.isdigit():
         return f"{int(value)} W"
     table = CORE.get(radio, {}).get(key) or COMMON.get(key)
@@ -94,6 +105,30 @@ def describe(radio, key, value):
     if desc is None:
         return None
     return _menu_meaning(desc, value)
+
+
+def frequency(value):
+    """'014074000' -> '14.074 MHz'."""
+    mhz = f"{int(value) / 1e6:.6f}".rstrip("0")
+    return mhz + "0" * (3 - len(mhz.split(".")[1])) + " MHz"
+
+
+def memory(radio, value):
+    """A memory channel's MT value -> '14.074 MHz DATA-U "FT8 20"'."""
+    if not value:
+        return "empty"
+    if len(value) < 23 or not value[:9].isdigit():
+        return None
+    parts = [frequency(value[:9]), MEMORY_MODES.get(radio, {}).get(value[16], f"mode {value[16]}")]
+    if "1" in value[14:16] and value[10:14].strip("0"):
+        parts.append(f"clar {value[9]}{int(value[10:14])} Hz")
+    if tone := MEMORY_TONES.get(value[18]):
+        parts.append(tone)
+    if shift := {"1": "+ shift", "2": "- shift"}.get(value[21]):
+        parts.append(shift)
+    if tag := value[23:].strip():
+        parts.append(f'"{tag}"')
+    return " ".join(parts)
 
 
 def allowed(radio, key):

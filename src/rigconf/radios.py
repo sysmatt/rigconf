@@ -57,6 +57,21 @@ class Group:
     patterns: tuple  # key globs
 
 
+def channels(n, pms=True):
+    """Memory channel numbers as MT wants them: 001..N, then P1L..P9U (PMS)."""
+    out = tuple(f"{i:03d}" for i in range(1, n + 1))
+    if pms:
+        out += tuple(f"P{i}{e}" for i in range(1, 10) for e in "LU")
+    return out
+
+
+MEMORY = "MT"  # memory channel read/write (with tag); one key per channel: MT001
+
+
+def is_memory(key):
+    return key.startswith(MEMORY) and len(key) == 5
+
+
 def keys(lo, hi):
     """Exact keys for a flat 3-digit menu range (the FT-991A has no menu tree)."""
     return tuple(f"EX{n:03d}" for n in range(lo, hi + 1))
@@ -84,6 +99,7 @@ SECTION_HELP = {
     "tuner": "antenna tuner on/off and TUNER SELECT",
     "power": "RF power and per-band max power",
     "vfo": "VFO A and B frequency, mode, width, split (only captured with --with-vfo)",
+    "memories": "memory channels (only captured with --with-memories)",
 }
 
 CORE_SECTIONS = {
@@ -120,9 +136,22 @@ class Radio:
     menus: dict = field(default_factory=dict, compare=False)  # EX key -> (label, digits)
     groups: tuple = ()  # Group, in menu order
     core: tuple = tuple(NEWCAT_CORE)
+    memories: tuple = ()  # memory channel numbers, see channels()
 
     def labels(self):
         return {k: label for k, (label, _) in self.menus.items()}
+
+    def memory_keys(self):
+        return [MEMORY + ch for ch in self.memories]
+
+    def memory_label(self, key):
+        ch = key[len(MEMORY):]
+        if ch.startswith("P"):
+            return f"PMS {ch}"
+        n = int(ch)
+        if n > 99:  # FT-991A: 100-117 are the PMS pairs
+            return f"Memory {ch} (PMS P-{(n - 100) // 2 + 1}{'LU'[n % 2]})"
+        return f"Memory {ch}"
 
     def group(self, key):
         return next((g for g in self.groups if any(fnmatch.fnmatchcase(key, p) for p in g.patterns)), None)
@@ -130,6 +159,8 @@ class Radio:
     def heading(self, key):
         """Heading for KEY's block in a TOML file."""
         core = {c.key: c for c in self.core}
+        if is_memory(key):
+            return "Memory channels  (@memories)"
         if key in core:
             if core[key].vfo:
                 return "VFO A / B: frequency, mode, width, split  (@vfo)"
@@ -145,6 +176,8 @@ class Radio:
             out.setdefault(g.section, []).extend(g.patterns)
         for name, core_keys in CORE_SECTIONS.items():
             out.setdefault(name, []).extend(core_keys)
+        if self.memories:
+            out["memories"] = self.memory_keys()
         for name, rx in LABEL_SECTIONS.items():
             hits = [k for k, (label, _) in self.menus.items() if re.search(rx, label)]
             out.setdefault(name, []).extend(k for k in hits if k not in out[name])
@@ -171,6 +204,7 @@ RADIOS = {
         (Level(2, 9, 2), Level(2, 9, 2), Level(2, 30, 3)),
         protected=frozenset({"EX030108", "EX030109", "EX030110", "EX030119"}),
         menus=MENUS["ftdx10"],
+        memories=channels(99),
         # Same tree as the radio's MENU screen: EX P1 P2 = menu > sub-menu.
         groups=(
             Group("ssb", "RADIO SETTING > MODE SSB", ("EX0101*",)),
@@ -199,6 +233,7 @@ RADIOS = {
         (Level(3, 170, 5),),
         protected=frozenset({"EX031", "EX032", "EX033", "EX039", "EX087"}),
         menus=MENUS["ft991a"],
+        memories=channels(117, pms=False),  # 100-117 are the PMS pairs
         # The FT-991A menu is one flat list; these blocks (and their titles) are
         # rigconf's, following the order the items come in.
         groups=(
@@ -226,6 +261,7 @@ RADIOS = {
         (Level(2, 20, 2), Level(2, 30, 3)),
         protected=frozenset({"EX0506", "EX0507", "EX0508", "EX0517", "EX1701", "EX1801", "EX1802", "EX1803"}),
         menus=MENUS["ft891"],
+        memories=channels(99),
         # EX P1 = the radio's menu group.
         groups=(
             Group("agc", "AGC", ("EX01*",)),
@@ -256,12 +292,23 @@ def normalize(key, value):
       GT0 reads 4/5/6 (AUTO-FAST/MID/SLOW) but only 4 (AUTO) can be set.
       AC reads xx2 while a tuning cycle runs; writing that starts a tune
       (i.e. transmits), so it's recorded as tuner ON.
+      MT (memory channel) reads 0/1 for VFO/memory where a write needs 0,
+      and its 12-character tag arrives without its trailing spaces.
     """
+    if is_memory(key) and len(value) >= MEM_TAG:
+        return value[:MEM_P7] + "0" + value[MEM_P7 + 1:MEM_TAG] + value[MEM_TAG:].ljust(12)[:12]
     if key == "GT0" and value in ("5", "6"):
         return "4"
     if key == "AC" and value.endswith("2"):
         return value[:-1] + "1"
     return value
+
+
+# Offsets in an MT value (after the channel number): frequency 0-8,
+# clarifier 9-13, RX/TX clar 14-15, mode 16, VFO/memory 17, tone 18,
+# fixed 19-20, shift 21, tag on/off 22, tag 23-34.
+MEM_P7 = 17
+MEM_TAG = 23
 
 
 def tuner_off(value):

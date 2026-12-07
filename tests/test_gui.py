@@ -283,3 +283,23 @@ def test_button_color(win, radio, monkeypatch):
     win.set_color("hexbeam", None)
     assert "color" not in win.profiles["hexbeam"].meta
     assert item(win, "hexbeam").data(gui.COLOR_ROLE) is None
+
+
+def test_capture_dialog_memories_box(win, radio, monkeypatch):
+    from .test_cli import mem
+    radio.memories["MT005"] = mem("003573000", "C", "FT8 80")
+    main(["discover"])
+    win.reload()
+
+    def fake_exec(dlg):
+        assert dlg.memories.isEnabled()
+        dlg.name.setText("chans")
+        dlg.everything.setChecked(False)
+        dlg.memories.setChecked(True)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(gui.CaptureDialog, "exec", fake_exec)
+    win.capture()
+    wait(win)
+    _, chans = store.read_settings(store.profile_path("dx10", "chans"))
+    assert chans == {"MT005": mem("003573000", "C", "FT8 80")}

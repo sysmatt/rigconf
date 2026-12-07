@@ -134,14 +134,18 @@ def sections_in(rig, keys):
 
 
 def read_all(r, keys, rep=QUIET):
-    """Read KEYS from the radio; unsupported ones are reported and skipped."""
+    """Read KEYS from the radio; unsupported ones are reported and skipped.
+    An empty memory channel reads as ""."""
     values = {}
     for i, key in enumerate(keys, 1):
         rep.progress(i, len(keys), "reading")
         try:
             values[key] = radios.normalize(key, r.query(key))
         except Unsupported:
-            rep.warn(f"  {key}: not readable in the radio's current state, skipped")
+            if radios.is_memory(key):
+                values[key] = ""
+            else:
+                rep.warn(f"  {key}: not readable in the radio's current state, skipped")
     return values
 
 
@@ -249,11 +253,12 @@ def _labels(rig):
         return {**rig.model.labels(), **{c.key: c.label for c in rig.model.core}}
 
 
-def capture(rig, name, *, keys=None, only=(), exclude=(), with_vfo=False, note=None,
-            meta=None, force=False, rep=QUIET):
+def capture(rig, name, *, keys=None, only=(), exclude=(), with_vfo=False, with_memories=False,
+            note=None, meta=None, force=False, rep=QUIET):
     """Radio -> profile NAME. KEYS (default: everything in items.toml, without
-    frequency/mode unless WITH_VFO or asked for in ONLY) is narrowed by
-    ONLY/EXCLUDE. Extra META
+    frequency/mode or memory channels unless WITH_VFO / WITH_MEMORIES or asked
+    for in ONLY) is narrowed by ONLY/EXCLUDE. Empty memory channels are left
+    out. Extra META
     fields (button text, tooltip...) are stored as given. Returns (path, count)."""
     labels = store.load_items(rig.name)
     path = store.profile_path(rig.name, name)
@@ -261,10 +266,12 @@ def capture(rig, name, *, keys=None, only=(), exclude=(), with_vfo=False, note=N
         raise SystemExit(f"{path} exists (use --force to overwrite)")
     if keys is None:
         vfo = {c.key for c in rig.model.core if c.vfo}
-        keys = [k for k in labels if with_vfo or only or k not in vfo]
+        keys = [k for k in labels if only or (with_vfo or k not in vfo)
+                and (with_memories or not radios.is_memory(k))]
     keys = select(keys, only, exclude, rig.sections)
     with rig.open() as r:
         values = read_all(r, keys, rep)
+    values = {k: v for k, v in values.items() if v or not radios.is_memory(k)}
     m = {"rig": rig.name, "radio": rig.radio, "saved": store.now()}
     m.update({k: v for k, v in (meta or {}).items() if v and k not in m})
     if note:
@@ -303,11 +310,11 @@ class Change:
 
     @property
     def old_text(self):
-        return f"{self.old} ({self.old_means})" if self.old_means else self.old
+        return value_text(self.old, self.old_means)
 
     @property
     def new_text(self):
-        return f"{self.new} ({self.new_means})" if self.new_means else self.new
+        return value_text(self.new, self.new_means)
 
     @property
     def ok(self):
@@ -324,6 +331,15 @@ class Change:
         if self.note and self.waited:
             return f"ok ({self.note}, {self.waited:.1f}s)"
         return f"ok (took {self.waited:.1f}s)" if self.waited else "ok"
+
+
+def value_text(value, means):
+    """'2 (EXT2)'; just the meaning for a long value like a memory channel."""
+    if not value:
+        return f"({means})" if means else '""'
+    if means:
+        return means if len(value) > 12 else f"{value} ({means})"
+    return value
 
 
 @dataclass
@@ -357,6 +373,10 @@ def apply(rig, settings, labels, source, *, dry_run=False, snapshot=True, rep=QU
         result.refused = refused
         rep.warn(f"  never written by rigconf, skipped: {', '.join(refused)}")
         settings = {k: v for k, v in settings.items() if k not in radio.protected}
+    if erase := [k for k, v in settings.items() if radios.is_memory(k) and not v]:
+        # e.g. undoing an apply that filled a channel: CAT can't empty one.
+        rep.warn(f"  memory channels can't be erased over CAT, left as they are: {', '.join(erase)}")
+        settings = {k: v for k, v in settings.items() if k not in erase}
     settings = {k: radios.normalize(k, v) for k, v in settings.items()}
     with rig.open() as r:
         current = read_all(r, list(settings), rep)
@@ -530,6 +550,8 @@ class DiscoverResult:
     path: object
     menus: int
     core: int
+    memories: int = 0  # memory channels listed
+    in_use: int = 0  # of those, stored on the radio when scanned
 
 
 def discover(rig, *, force=False, rep=QUIET):
@@ -608,9 +630,27 @@ def discover(rig, *, force=False, rep=QUIET):
                 if not c.optional:
                     rep.warn(f"  {c.key} ({c.label}): not supported, left out")
 
+        # An empty channel answers "?;" just like an unsupported command, so
+        # the channels are kept if any of them answers.
+        in_use = 0
+        mem = radio.memory_keys()
+        for i, key in enumerate(mem, 1):
+            rep.progress(i, len(mem), "checking memory channels")
+            try:
+                r.query(key)
+                in_use += 1
+            except Unsupported:
+                pass
+        if mem and not in_use:
+            rep.warn("  memory channels: none answered (none stored, or the radio can't read them over CAT);"
+                     " left out. Store one and run discover again to include them.")
+        if not in_use:
+            mem = []
+
     catalog = radio.labels()
     items = {k: old_labels.get(k) or catalog.get(k, "") for k in menus}
     items.update({c.key: old_labels.get(c.key) or c.label for c in core})
+    items.update({k: old_labels.get(k) or radio.memory_label(k) for k in mem})
     path = store.items_path(rig.name)
     store.write_settings(
         path,
@@ -626,7 +666,7 @@ def discover(rig, *, force=False, rep=QUIET):
         {k: meanings.allowed(rig.radio, k) or "" for k in items},
         heading=radio.heading,
     )
-    return DiscoverResult(path, len(menus), len(core))
+    return DiscoverResult(path, len(menus), len(core), len(mem), in_use)
 
 
 # --- setup -------------------------------------------------------------------

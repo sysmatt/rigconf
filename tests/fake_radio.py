@@ -14,6 +14,7 @@ class FakeRadio:
         self.readonly = set(readonly)
         self.baud = baud  # if set, only answer when the port is opened at this speed
         self.writes = []
+        self.memories = {}  # "MT001" -> value
         # key -> seconds before a write to it shows up (like the tuner relays);
         # with slow_reject the radio also answers the write itself with "?;".
         self.slow = dict(slow or {})
@@ -31,6 +32,9 @@ class FakeRadio:
         if self.baud and termios.tcgetattr(self._slave)[5] != getattr(termios, f"B{self.baud}"):
             return  # wrong speed: a real radio would only see garbage
         if cmd == "":
+            return
+        if cmd.startswith("MT") and len(cmd) >= 5:
+            self._memory(cmd[:5], cmd[5:])
             return
         # Longest matching key wins, so "EX010101" beats "EX0101".
         for key in sorted(self.state, key=len, reverse=True):
@@ -51,6 +55,19 @@ class FakeRadio:
                         self.state[key] = value
                 return
         self._reply("?;")
+
+    def _memory(self, key, value):
+        """Memory channels, any number of them: an empty one answers "?;". Like
+        the real radios, a read says 1 (memory) where a write sends 0, and
+        drops the tag's trailing spaces."""
+        if value:
+            self.writes.append((key, value))
+            self.memories[key] = value
+        elif key in self.memories:
+            v = self.memories[key]
+            self._reply(f"{key}{v[:17]}1{v[18:]}".rstrip() + ";")
+        else:
+            self._reply("?;")
 
     def _run(self):
         buf = b""

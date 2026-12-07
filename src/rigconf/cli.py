@@ -166,14 +166,15 @@ def cmd_setup(args):
 def cmd_discover(args):
     rig = resolve_rig(args)
     res = engine.discover(rig, force=args.force, rep=REP)
-    print(f"{res.menus} menu items + {res.core} core settings -> {res.path}")
+    mem = f" + {res.memories} memory channels ({res.in_use} in use)" if res.memories else ""
+    print(f"{res.menus} menu items + {res.core} core settings{mem} -> {res.path}")
 
 
 def cmd_capture(args):
     rig = resolve_rig(args)
     path, n = engine.capture(
         rig, args.name, only=args.only, exclude=args.exclude, with_vfo=args.with_vfo,
-        note=args.note, force=args.force, rep=REP,
+        with_memories=args.with_memories, note=args.note, force=args.force, rep=REP,
     )
     print(f"{rig.model.name} -> {path} ({n} settings)")
 
@@ -217,7 +218,7 @@ def cmd_show(args):
         print(f"  {k}: {v}")
     for k, v in settings.items():
         means = meanings.describe(rig.radio, k, v)
-        print(fmt_row(k, labels, f"{v} ({means})" if means else v))
+        print(fmt_row(k, labels, engine.value_text(v, means)))
 
 
 def cmd_list(args):
@@ -286,6 +287,7 @@ def main(argv=None):
     sp.add_argument("name")
     sp.add_argument("-f", "--force", action="store_true", help="overwrite an existing profile")
     sp.add_argument("--with-vfo", action="store_true", help="also capture VFO A and B frequency, mode and width, and split")
+    sp.add_argument("--with-memories", action="store_true", help="also capture the memory channels in use")
     sp.add_argument("-m", "--note", help="free-text note stored in the profile")
     filters(sp)
     sp.set_defaults(fn=cmd_capture)

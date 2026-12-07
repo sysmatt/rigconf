@@ -22,7 +22,7 @@ try:
 except ImportError:  # pragma: no cover
     QObject = None
 
-from . import engine, store
+from . import engine, radios, store
 from .cat import CatError
 
 SETUP = "\x00setup"  # combo item data for "Set up radios…"
@@ -310,11 +310,15 @@ if QObject is not None:
             self.vfo.setToolTip("Applying the profile will retune the radio")
             self.vfo.setEnabled(any(k in rig.model.sections()["vfo"][1] for k in keys))
             lay.addWidget(self.vfo)
+            self.memories = QCheckBox("Memory channels (the ones in use)")
+            self.memories.setToolTip("Applying the profile will overwrite these memory channels")
+            self.memories.setEnabled(any(radios.is_memory(k) for k in keys))
+            lay.addWidget(self.memories)
             lay.addWidget(QLabel("…or only these sections:"))
             self.sections = QListWidget()
             for name, desc, n in engine.sections_in(rig, keys):
-                if name == "vfo":
-                    continue  # it has its own tick box
+                if name in ("vfo", "memories"):
+                    continue  # they have their own tick boxes
                 item = QListWidgetItem(f"@{name}  ({n})  {desc}")
                 item.setData(Qt.UserRole, name)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -339,8 +343,8 @@ if QObject is not None:
             self.ok.setToolTip("a profile with that name exists" if name.lower() in self.existing else "")
 
         def chosen(self):
-            """(name, only patterns or None for everything, with_vfo, meta)."""
-            only, with_vfo = None, self.vfo.isChecked()
+            """(name, only patterns or None for everything, with_vfo, with_memories, meta)."""
+            only, with_vfo, with_memories = None, self.vfo.isChecked(), self.memories.isChecked()
             if not self.everything.isChecked():
                 only = [
                     "@" + self.sections.item(i).data(Qt.UserRole)
@@ -349,9 +353,11 @@ if QObject is not None:
                 ]
                 if with_vfo:
                     only.append("@vfo")
+                if with_memories:
+                    only.append("@memories")
             meta = {"button": self.button.text().strip(), "tooltip": self.tooltip.text().strip(),
                     "color": self.color.color() or ""}
-            return self.name.text().strip(), only, with_vfo, meta
+            return self.name.text().strip(), only, with_vfo, with_memories, meta
 
     class SetupDialog(QDialog):
         """Find radios, name the new ones, write config.toml, scan them."""
@@ -852,7 +858,8 @@ if QObject is not None:
 
         def discover(self):
             def done(job, res):
-                self.say(f"{self.rig.name}: {res.menus} menu items + {res.core} core settings found",
+                mem = f" + {res.memories} memory channels" if res.memories else ""
+                self.say(f"{self.rig.name}: {res.menus} menu items + {res.core} core settings{mem} found",
                          "\n".join(job.warnings))
                 self.load_rig()
 
@@ -865,7 +872,7 @@ if QObject is not None:
             dlg = CaptureDialog(self, self.rig, list(self.items), self.profiles)
             if not dlg.exec():
                 return
-            name, only, with_vfo, meta = dlg.chosen()
+            name, only, with_vfo, with_memories, meta = dlg.chosen()
             if only == []:
                 self.say("nothing captured: nothing ticked")
                 return
@@ -876,7 +883,8 @@ if QObject is not None:
                 self.load_rig()
 
             self.run(
-                lambda rig, rep: engine.capture(rig, name, only=only or (), with_vfo=with_vfo, meta=meta, rep=rep),
+                lambda rig, rep: engine.capture(rig, name, only=only or (), with_vfo=with_vfo,
+                                                  with_memories=with_memories, meta=meta, rep=rep),
                 f"Capturing {name}…", done,
             )
 

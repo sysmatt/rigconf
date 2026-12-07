@@ -175,6 +175,38 @@ tuner off after the switch and rigconf turned it back on. rigconf never
 writes the value that starts a tune cycle, so applying a profile never
 transmits.
 
+### Memory channels
+
+Memory channels can go in a profile too. Like frequency and mode, they're
+left out unless you ask:
+
+```
+rigconf capture chans --only @memories     # just the memory channels
+rigconf capture shack --with-memories      # everything, plus the channels
+```
+
+Each channel in use is one line, read and written with the `MT` command
+(frequency, mode, clarifier, tone mode, repeater shift and the channel's
+name tag). The comment spells it out:
+
+```toml
+# --- Memory channels  (@memories) ---
+MT001 = "014074000+000000C000000FT8 20      "  # Memory 001: 14.074 MHz DATA-U "FT8 20"
+MTP1L = "007000000+0000002000000            "  # PMS P1L: 7.000 MHz USB
+```
+
+- **Empty channels aren't recorded.** Applying the profile fills in or
+  overwrites the channels it lists and leaves all others alone.
+- **CAT can't erase a channel**, so `undo` after an apply that filled an
+  empty channel leaves it filled and says so. Clear it on the radio.
+- **The tone frequency itself isn't stored** in the channel by the CAT
+  command, only whether CTCSS/DCS is on. The FM menus' tone settings are
+  separate menu items, in the `@fm` section.
+- `discover` lists the channels in `items.toml` (001–099 and the PMS pairs
+  P1L–P9U; 001–117 on the FT-991A). An empty channel looks the same as an
+  unsupported command, so if no channel is in use when you run it, the
+  channels are left out: store one and run `discover` again.
+
 Other commands: `list`, `show NAME`, `apply -n` (dry run), and
 `raw ID PC EX010101` for poking at the radio directly.
 
@@ -193,6 +225,7 @@ and `rigconf sections tuner` shows exactly which.
 | `@tuner` | tuner on/off and TUNER SELECT |
 | `@power` | RF power and per-band max power |
 | `@vfo` | VFO A and B frequency, mode, narrow and width; split |
+| `@memories` | memory channels in use (`MT001`…) |
 
 Define your own in `config.toml`, for all rigs or for one. They can use
 other sections, globs and plain keys:
@@ -224,8 +257,8 @@ those.
 - **Undo** (bottom right) puts back the values the last apply changed. Press
   it again (**Redo**) to re-apply them.
 - **+ Capture…** reads the radio into a new profile: all menu and front-panel
-  settings or just the @sections you tick, plus, if you tick it, frequency /
-  mode / width (VFO A and B, split).
+  settings or just the @sections you tick, plus, if you tick them, frequency /
+  mode / width (VFO A and B, split) and the memory channels in use.
 
 While WSJT-X or another program has the radio's CAT port open, the buttons are
 greyed out and the window names that program. Close it to switch profiles. The
