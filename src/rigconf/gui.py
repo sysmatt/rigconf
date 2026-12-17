@@ -1219,7 +1219,7 @@ if QObject is not None:
             bottom = QHBoxLayout()
             self.capture_btn = QPushButton("+ Capture…")
             self.capture_btn.setToolTip("Read the radio's settings into a new profile")
-            self.capture_btn.clicked.connect(self.capture)
+            self.capture_btn.clicked.connect(lambda: self.capture())  # not capture(checked)
             self.status_text = QLabel()
             self.status_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
             # Long messages mustn't widen the window, which fits the tile grid.

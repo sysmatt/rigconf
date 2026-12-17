@@ -361,6 +361,17 @@ def test_grid_menu_and_old_order_carried_over(radio, monkeypatch, tmp_path):
         w.close()
 
 
+def test_capture_button(win, radio, monkeypatch):
+    def fake_exec(dlg):
+        dlg.name.setText("fromthebutton")
+        return QDialog.Accepted
+
+    monkeypatch.setattr(gui.CaptureDialog, "exec", fake_exec)
+    win.capture_btn.click()  # the real button, signal and all
+    wait(win)
+    assert "fromthebutton" in win.grid.grid.tiles
+
+
 def test_capture_into_an_empty_slot(win, radio, monkeypatch):
     def fake_exec(dlg):
         dlg.name.setText("here")
