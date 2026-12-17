@@ -512,3 +512,27 @@ def test_theme_icon_picker(fake_icon_theme, win, monkeypatch):
     win.reload()
     assert win.grid.tiles["tuner"].icon.icon is not None
     assert win.profiles["tuner"].meta["icon"] == "theme:audio-card"
+
+
+def test_window_fits_the_grid_and_scrolls_when_it_cant(win):
+    def settle():
+        for _ in range(3):
+            QApplication.processEvents()
+
+    win.show()
+    settle()
+    for size in (128, 72, 128):
+        win.set_tile_size(size)
+        settle()
+        assert win.scroll.viewport().width() >= win.grid.width()
+        assert win.scroll.viewport().height() >= win.grid.height()
+    big = win.size()
+    win.change_grid(lambda g: g.insert_col(0))
+    settle()
+    assert win.width() > big.width()
+
+    # a size you choose yourself stays until the grid changes again
+    win.resize(200, 200)
+    win.reload()
+    settle()
+    assert win.width() == 200 and win.scroll.horizontalScrollBar().maximum() > 0  # scrolls instead

@@ -23,8 +23,8 @@ try:
     from PySide6.QtWidgets import (
         QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QCompleter, QDialog,
         QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
-        QLayout, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-        QPushButton, QSizePolicy, QTabBar, QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
+        QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+        QPushButton, QScrollArea, QSizePolicy, QTabBar, QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     QObject = None
@@ -319,6 +319,7 @@ if QObject is not None:
             self.tiles = {t.name: t for t in tile_list}
             self.drag = self.press = None
             self.updateGeometry()
+            self.resize(self.sizeHint())
             self.update()
 
         def set_state(self, usable, movable):
@@ -769,6 +770,27 @@ if QObject is not None:
                 self.set_value(f"file:{store.add_icon(self.rig, self.source)}")
             return self.value
 
+    class GridScroll(QScrollArea):
+        """The tile grid, scrollable when the window is smaller than the grid
+        (it can't grow that far, or you made it smaller). Its size hint is the
+        whole grid, so the window asks for room for every tile."""
+
+        def __init__(self, grid):
+            super().__init__()
+            self.setWidget(grid)
+            self.setWidgetResizable(False)
+            self.setAlignment(Qt.AlignCenter)
+            self.setFrameShape(QFrame.NoFrame)
+            self.viewport().setAutoFillBackground(False)
+            grid.setAutoFillBackground(False)
+
+        def sizeHint(self):
+            return self.widget().sizeHint()
+
+        def minimumSizeHint(self):
+            side = self.widget().tile_px + 2 * TileGrid.GAP
+            return QSize(side, side)
+
     class ColorPicker(QWidget):
         """None, the standard colors, a custom pick, or #rrggbb typed in."""
 
@@ -1191,7 +1213,8 @@ if QObject is not None:
             self.grid.moved.connect(self.save_layout)
             self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
             self.grid.customContextMenuRequested.connect(self.context_menu)
-            lay.addWidget(self.grid, 0, Qt.AlignHCenter)
+            self.scroll = GridScroll(self.grid)
+            lay.addWidget(self.scroll, 1)
 
             bottom = QHBoxLayout()
             self.capture_btn = QPushButton("+ Capture…")
@@ -1219,7 +1242,7 @@ if QObject is not None:
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.poll)
             self.timer.start(POLL_MS)
-            lay.setSizeConstraint(QLayout.SetFixedSize)  # the window fits the grid
+            self.grid_hint = None  # the grid size the window was last fitted to
             self.reload()
             if not self.cfg.get("rigs"):
                 QTimer.singleShot(0, self.setup)
@@ -1304,6 +1327,7 @@ if QObject is not None:
                     if grid.place(self.profiles, order) or saved is None:
                         self.save_layout(grid)
             self.grid.set_content(grid, tile_list, self.tile_size())
+            self.fit_window()
             self.update_state()
 
         def tile_size(self):
@@ -1323,11 +1347,31 @@ if QObject is not None:
             if fn(self.grid.grid) is not False:
                 self.save_layout()
                 self.grid.set_content(self.grid.grid, list(self.grid.tiles.values()), self.tile_size())
+                self.fit_window()
 
         def set_tile_size(self, size):
             self.gui.setdefault("defaults", dict(tiles.DEFAULTS))["tile"] = size
             self.save_gui()
             self.grid.set_content(self.grid.grid, list(self.grid.tiles.values()), size)
+            self.fit_window()
+
+        def fit_window(self):
+            """Resize the window to show the whole grid, when the grid's size
+            has changed (not on every reload, so a size you chose stays)."""
+            if self.grid.sizeHint() == self.grid_hint:
+                return
+            self.grid_hint = self.grid.sizeHint()
+            QTimer.singleShot(0, self.resize_to_fit)
+
+        def resize_to_fit(self):
+            self.scroll.updateGeometry()  # its size hint is the grid's, which changed
+            self.layout().invalidate()
+            self.layout().activate()
+            want = self.sizeHint().expandedTo(self.minimumSizeHint())
+            if screen := self.screen():
+                room = screen.availableGeometry().size() - QSize(40, 80)  # leave room for the title bar
+                want = want.boundedTo(room)
+            self.resize(want)
 
         def save_gui(self):
             try:

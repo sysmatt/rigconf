@@ -258,7 +258,9 @@ those.
 - **Grid**: right-click a tile (its **Grid** menu) or an empty slot to insert
   a row or column, remove an empty one, or change the tile size (Small,
   Medium, Large). Right-click an empty slot to capture a new profile into it.
-  The window sizes itself to fit the grid.
+  The window resizes itself to fit the grid whenever the grid changes size.
+  You can also resize it yourself; if it's smaller than the grid (or the grid
+  is bigger than the screen), the grid scrolls.
 - **Undo** (bottom right) puts back the values the last apply changed. Press
   it again (**Redo**) to re-apply them.
 - **+ Capture…** reads the radio into a new profile: all menu and front-panel

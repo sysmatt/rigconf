@@ -32,6 +32,10 @@ All six steps of this plan are built.
 
 - Buttons become **square tiles of a fixed size** in a grid of rows x columns.
   The window sizes itself to fit the grid; adding a row or column grows it.
+  (Changed after testing on GNOME/Wayland, where a fixed-size window didn't
+  follow the grid and tiles were cut off: the window now resizes itself
+  whenever the grid changes size, can also be resized by hand, and the grid
+  scrolls if the window is smaller than it.)
 - Defaults (in `gui.toml`, `[defaults]`): `tile = 96` (pixels), `rows = 3`,
   `cols = 4`. Each rig has its own grid size and tile positions. Tile size
   can also be changed from the right-click menu (Small / Medium / Large).
