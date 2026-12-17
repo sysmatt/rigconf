@@ -7,18 +7,19 @@ time. Radio work runs in a background thread; the window stays responsive.
 
 import sys
 import threading
+from pathlib import Path
 
 try:
     from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
     from PySide6.QtGui import (
-        QAction, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QRegularExpressionValidator,
-        QFontMetricsF, QTextLayout, QTextOption,
+        QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap,
+        QRegularExpressionValidator, QTextLayout, QTextOption,
     )
     from PySide6.QtWidgets import (
-        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
-        QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget,
-        QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QTableWidget,
-        QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
+        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+        QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+        QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+        QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     QObject = None
@@ -121,11 +122,66 @@ if QObject is not None:
         menu.addMenu(sub)
         return sub
 
+    # Suggestions for "Theme icon…": freedesktop names most icon themes have.
+    THEME_ICONS = (
+        "network-wireless", "network-transmit-receive", "audio-speakers", "audio-input-microphone",
+        "audio-headphones", "media-record", "media-playback-start", "weather-clear", "weather-storm",
+        "weather-few-clouds", "go-home", "computer", "applications-science", "applications-internet",
+        "preferences-system", "emblem-favorite", "emblem-important", "starred", "flag", "dialog-warning",
+        "battery", "utilities-terminal", "mail-send", "call-start",
+    )
+
+    class TileIcon:
+        """A tile's graphic from the profile's `icon` field: "file:NAME" (in the
+        rig's icons folder), "emoji:📡" or "theme:NAME". Unusable values (a
+        missing file, an icon the theme lacks) give no graphic."""
+
+        def __init__(self, value, rig):
+            self.value = value or ""
+            self.emoji = self.icon = None
+            kind, _, data = self.value.partition(":")
+            if kind == "emoji" and data.strip():
+                self.emoji = data.strip()
+            elif kind == "file" and data:
+                path = store.icons_dir(rig) / data
+                icon = QIcon(str(path)) if path.is_file() else QIcon()
+                if not icon.pixmap(32, 32).isNull():
+                    self.icon = icon
+            elif kind == "theme" and data and QIcon.hasThemeIcon(data):
+                self.icon = QIcon.fromTheme(data)
+
+        def __bool__(self):
+            return bool(self.emoji or self.icon)
+
+        def paint(self, p, rect, enabled=True):
+            if self.icon:
+                self.icon.paint(p, rect, Qt.AlignCenter, QIcon.Normal if enabled else QIcon.Disabled)
+            elif self.emoji:
+                p.save()
+                font = QFont(p.font())
+                font.setPixelSize(max(8, int(rect.height() * 0.8)))
+                p.setFont(font)
+                if not enabled:
+                    p.setOpacity(p.opacity() * 0.4)
+                p.drawText(rect, Qt.AlignCenter, self.emoji)
+                p.restore()
+
+        def pixmap(self, size):
+            pm = QPixmap(size, size)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            self.paint(p, QRect(0, 0, size, size))
+            p.end()
+            return pm
+
     class Tile:
         """What one profile's tile shows."""
 
-        def __init__(self, name, text, tooltip="", color=None):
+        def __init__(self, name, text, tooltip="", color=None, icon=None, icon_only=False):
             self.name, self.text, self.tooltip, self.color = name, text, tooltip, color
+            self.icon = icon  # TileIcon or None
+            self.icon_only = icon_only and bool(icon)
 
     class TileGrid(QWidget):
         """Profiles as square tiles in a rows x columns grid. Click a tile to
@@ -291,9 +347,21 @@ if QObject is not None:
             p.drawRoundedRect(r, 6, 6)
             p.setPen(text)
             font = self.font()
-            lines = wrap(font, tile.text, r.width() - 10)
             lh = QFontMetricsF(font).lineSpacing()
-            top = r.center().y() - lh * len(lines) / 2
+            icon = tile.icon or None
+            if icon and tile.icon_only:
+                icon.paint(p, r.adjusted(12, 12, -12, -12), enabled)
+                lines, top = [], 0
+            elif icon:
+                # graphic on top, up to two lines of text below it
+                lines = wrap(font, tile.text, r.width() - 10, max_lines=2)
+                side = int(min(r.width() * 0.6, r.height() - 14 - lh * len(lines)))
+                y = r.center().y() - (side + 4 + lh * len(lines)) / 2
+                icon.paint(p, QRect(int(r.center().x() - side / 2), int(y), side, side), enabled)
+                top = y + side + 4
+            else:
+                lines = wrap(font, tile.text, r.width() - 10)
+                top = r.center().y() - lh * len(lines) / 2
             for i, line in enumerate(lines):
                 p.drawText(QRectF(r.left() + 5, top + i * lh, r.width() - 10, lh), Qt.AlignCenter, line)
             p.restore()
@@ -313,6 +381,75 @@ if QObject is not None:
 
         def setText(self, text):
             self.setPlainText(text)
+
+    class IconPicker(QWidget):
+        """A tile graphic: an image file, an emoji or a theme icon, or none."""
+
+        PREVIEW = 32
+
+        def __init__(self, value, rig, parent=None):
+            super().__init__(parent)
+            self.rig = rig
+            self.source = None  # an image picked from elsewhere, copied by save()
+            self.on_change = None
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(3)
+            self.preview = QLabel()
+            self.preview.setFixedSize(self.PREVIEW + 4, self.PREVIEW + 4)
+            self.preview.setAlignment(Qt.AlignCenter)
+            lay.addWidget(self.preview)
+            for text, fn in (("Image…", self.pick_file), ("Emoji…", self.pick_emoji),
+                             ("Theme icon…", self.pick_theme), ("None", lambda: self.set_value(""))):
+                b = QPushButton(text)
+                b.clicked.connect(fn)
+                lay.addWidget(b)
+            lay.addStretch(1)
+            self.set_value(value or "")
+
+        def set_value(self, value, source=None):
+            self.value, self.source = value, source
+            icon = TileIcon(value, self.rig)
+            if source:
+                icon.icon = QIcon(source)
+            self.preview.setPixmap(icon.pixmap(self.PREVIEW) if icon else QPixmap())
+            self.preview.setText("" if icon else "–")
+            self.preview.setToolTip(self.value)
+            if self.on_change:
+                self.on_change()
+
+        def pick_file(self):
+            types = " ".join(f"*{t}" for t in store.ICON_TYPES)
+            path, _ = QFileDialog.getOpenFileName(self, "Tile image", str(store.icons_dir(self.rig)),
+                                                  f"Images ({types})")
+            if path:
+                self.set_value(f"file:{Path(path).name}", source=path)
+
+        def pick_emoji(self):
+            current = self.value[6:] if self.value.startswith("emoji:") else ""
+            text, ok = QInputDialog.getText(
+                self, "Tile emoji",
+                "Type or paste an emoji (the desktop's picker: Meta+. on KDE, Ctrl+. on GNOME):", text=current)
+            if ok and text.strip():
+                self.set_value(f"emoji:{text.strip()}")
+
+        def pick_theme(self):
+            current = self.value[6:] if self.value.startswith("theme:") else ""
+            names = [n for n in THEME_ICONS if QIcon.hasThemeIcon(n)]
+            name, ok = QInputDialog.getItem(self, "Theme icon", "Icon name (from your desktop's icon theme):",
+                                            [current] * bool(current) + names, 0, True)
+            name = name.strip()
+            if ok and name:
+                if not QIcon.hasThemeIcon(name):
+                    QMessageBox.warning(self, "rigconf", f"Your icon theme has no icon called {name!r}.")
+                    return
+                self.set_value(f"theme:{name}")
+
+        def save(self):
+            """The value to store; copies a newly picked image into the icons folder."""
+            if self.source:
+                self.set_value(f"file:{store.add_icon(self.rig, self.source)}")
+            return self.value
 
     class ColorPicker(QWidget):
         """None, the standard colors, a custom pick, or #rrggbb typed in."""
@@ -452,8 +589,15 @@ if QObject is not None:
             self.note = QLineEdit(profile.meta.get("note", ""))
             form.addRow("Button text:", self.button)
             self.color = ColorPicker(profile.meta.get("color"))
+            self.icon = IconPicker(profile.meta.get("icon"), profile.path.parent.parent.name)
+            self.icon_only = QCheckBox("Icon only (no text on the tile)")
+            self.icon_only.setChecked(bool(profile.meta.get("icon_only")))
+            self.icon.on_change = lambda: self.icon_only.setEnabled(bool(self.icon.value))
+            self.icon.on_change()
             form.addRow("Tooltip:", self.tooltip)
             form.addRow("Color:", self.color)
+            form.addRow("Icon:", self.icon)
+            form.addRow("", self.icon_only)
             form.addRow("Note:", self.note)
             form.addRow(QLabel(f"{len(profile.settings)} settings in {profile.path}"))
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -463,8 +607,10 @@ if QObject is not None:
             self.resize(520, 0)
 
         def values(self):
+            icon = self.icon.save()
             return {"button": self.button.text().strip(), "tooltip": self.tooltip.text().strip(),
-                    "color": self.color.color() or "", "note": self.note.text().strip()}
+                    "color": self.color.color() or "", "icon": icon,
+                    "icon_only": bool(icon) and self.icon_only.isChecked(), "note": self.note.text().strip()}
 
     class CaptureDialog(QDialog):
         """Name a new profile and pick which settings go in it."""
@@ -482,10 +628,16 @@ if QObject is not None:
             self.button.setPlaceholderText("(the profile name)")
             self.tooltip = QLineEdit()
             self.color = ColorPicker()
+            self.icon = IconPicker("", rig.name)
+            self.icon_only = QCheckBox("Icon only (no text on the tile)")
+            self.icon.on_change = lambda: self.icon_only.setEnabled(bool(self.icon.value))
+            self.icon.on_change()
             form.addRow("Profile name:", self.name)
             form.addRow("Button text:", self.button)
             form.addRow("Tooltip:", self.tooltip)
             form.addRow("Color:", self.color)
+            form.addRow("Icon:", self.icon)
+            form.addRow("", self.icon_only)
             lay.addLayout(form)
 
             lay.addWidget(QLabel("Settings to capture:"))
@@ -541,8 +693,10 @@ if QObject is not None:
                     only.append("@vfo")
                 if with_memories:
                     only.append("@memories")
+            icon = self.icon.save()
             meta = {"button": self.button.text().strip(), "tooltip": self.tooltip.text().strip(),
-                    "color": self.color.color() or ""}
+                    "color": self.color.color() or "", "icon": icon,
+                    "icon_only": bool(icon) and self.icon_only.isChecked()}
             return self.name.text().strip(), only, with_vfo, with_memories, meta
 
     class SetupDialog(QDialog):
@@ -822,8 +976,10 @@ if QObject is not None:
                         tip = p.tooltip
                         if "error" in p.meta:
                             tip = f"can't read {p.path}: {p.meta['error']}"
+                        icon = TileIcon(p.meta.get("icon"), name)
                         tile_list.append(Tile(p.name, p.button, tip or f"{len(p.settings)} settings",
-                                              color_value(p.meta.get("color"))))
+                                              color_value(p.meta.get("color")), icon or None,
+                                              bool(p.meta.get("icon_only"))))
                     saved = self.gui.get("grid", {}).get(name)
                     grid = tiles.Grid.from_state(saved, self.gui.get("defaults"))
                     order = self.gui.get("order", {}).get(name, [])

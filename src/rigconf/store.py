@@ -138,6 +138,36 @@ def read_settings(path):
 
 # Item lists use the same file shape; the "value" of each key is its label.
 
+ICON_TYPES = (".png", ".svg", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico")
+
+
+def icons_dir(rig):
+    return config_root() / rig / "icons"
+
+
+def add_icon(rig, src):
+    """Copy image SRC into RIG's icons folder; returns its file name there.
+    A file with the same name and contents is reused; a different one with
+    the same name gets -1, -2... added."""
+    src = Path(src)
+    folder = icons_dir(rig)
+    if src.parent.resolve() == folder.resolve():
+        return src.name
+    data = src.read_bytes()
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", src.stem).strip("-.") or "icon"
+    n = 0
+    while True:
+        name = f"{stem}-{n}{src.suffix.lower()}" if n else f"{stem}{src.suffix.lower()}"
+        path = folder / name
+        if not path.exists():
+            path.write_bytes(data)
+            return name
+        if path.read_bytes() == data:
+            return name
+        n += 1
+
+
 def items_path(rig):
     return config_root() / rig / "items.toml"
 

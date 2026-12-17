@@ -10,6 +10,8 @@ exists; this file records what was agreed and why. Update both as work lands.
 - Shows when another program holds a rig's port; buttons greyed until it's closed.
 - Optional button text, tooltip and color per profile, in the profile's `[meta]`.
 - Tile matrix (steps 1-3 below), built 2026-12-17.
+- Tile icons (step 4), built 2026-12-17. Until steps 5 and 6, "Emoji…" and
+  "Theme icon…" ask for the emoji / icon name in a plain prompt.
 - The CLI and GUI share the same files.
 - Left out on purpose: "matches now" marks, always-on-top, 1-9 shortcut keys,
   rigctld (close WSJT-X before switching profiles).
@@ -74,6 +76,9 @@ cols = 4
     (Breeze, Adwaita...). These differ between desktops; a missing one falls
     back to no icon.
 - Color (border and tint) works as it does now.
+- **Icon only** (`icon_only = true`): the graphic fills the tile and the text
+  is left off (it's still the tooltip's fallback). Added while building
+  step 4, for tiles that are just a picture.
 
 ### Emoji (decided 2026-12-17)
 
@@ -102,7 +107,7 @@ cols = 4
 | 1 | Grid model, `gui.toml` storage, placement rules, carrying over the old order | small, **done** |
 | 2 | Tile grid widget: drawing, wrapped text, drag to move / swap, window fits grid | medium, **done** |
 | 3 | Right-click insert / remove rows and columns, tile size | small, **done** |
-| 4 | Icons: image file (copied), emoji, theme icon; icon row in Properties | medium |
+| 4 | Icons: image file (copied), emoji, theme icon; icon row in Properties | medium, **done** |
 | 5 | Emoji data, colon search, grid picker | medium |
 | 6 | Theme icon browser (searchable list of the theme's icons) | medium |
 

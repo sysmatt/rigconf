@@ -269,8 +269,8 @@ While WSJT-X or another program has the radio's CAT port open, the buttons are
 greyed out and the window names that program. Close it to switch profiles. The
 GUI opens the port only while an action runs.
 
-Button text, tooltip and color are optional fields in the profile's `[meta]`
-table. Set them with **Properties…** (or when capturing), pick a color quickly
+Button text, tooltip, color and icon are optional fields in the profile's
+`[meta]` table. Set them with **Properties…** (or when capturing), pick a color quickly
 from the right-click **Color** menu, or edit the file by hand. Without them,
 the button shows the profile name, the tooltip shows the capture note, and the
 button takes the theme's colors:
@@ -280,6 +280,7 @@ button takes the theme's colors:
 button  = "Hex 20m"
 tooltip = "Hexbeam, tuner off, 100 W"
 color   = "#43a047"
+icon    = "emoji:📡"
 ```
 
 The color picker offers eight standard colors (red, orange, yellow, green,
@@ -287,9 +288,24 @@ cyan, blue, purple, pink), a color chooser, or any `#rrggbb` typed in. The
 color is used for the button's outline and a light tint behind its text, so
 the text stays readable in light and dark themes.
 
-Text that doesn't fit on one line wraps (up to three lines). To choose where
-it breaks, press Enter in the button text field; in the file that's a `\n`
-(`button = "FT8\nlow power"`).
+A tile can show a graphic above its text (**Icon** in Properties or when
+capturing), or the graphic alone with **Icon only** (`icon_only = true`):
+
+- **Image…**: a PNG, SVG, JPG (or GIF, BMP, WebP, ICO) file. It's copied
+  into `~/.config/rigconf/<rig>/icons/`, so the profile keeps working if the
+  original moves or is deleted: `icon = "file:hexbeam.png"`.
+- **Emoji…**: one emoji drawn large: `icon = "emoji:📡"`. Emoji need a color
+  emoji font such as Noto Color Emoji.
+- **Theme icon…**: an icon from your desktop's icon theme (Breeze, Adwaita…)
+  by name: `icon = "theme:network-wireless"`. Icon themes differ between
+  desktops.
+
+If the image file is missing or the theme has no such icon, the tile shows
+its text without a graphic.
+
+Text that doesn't fit on one line wraps, up to three lines (two under a
+graphic). To choose where it breaks, press Enter in the button text field;
+in the file that's a `\n` (`button = "FT8\nlow power"`).
 
 The GUI and the CLI share the same files. A profile captured with the CLI
 appears in the first empty slot when the window next gets focus; if the grid

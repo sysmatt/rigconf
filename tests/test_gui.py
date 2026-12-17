@@ -377,3 +377,45 @@ def test_long_text_wraps_to_three_lines(app):
     lines = gui.wrap(QFont(), "Hexbeam north 20 m with the tuner off and 100 W", 70)
     assert len(lines) == 3 and lines[-1].endswith("…")
     assert gui.wrap(QFont(), "Hex\n20m", 200) == ["Hex", "20m"]
+
+
+def test_tile_icons(win, radio, monkeypatch, tmp_path):
+    from PySide6.QtGui import QImage
+    img = tmp_path / "My Beam!.png"
+    QImage(16, 16, QImage.Format_ARGB32).save(str(img))
+
+    dlg = gui.PropertiesDialog(win, win.profiles["hexbeam"])
+    assert not dlg.icon_only.isEnabled()
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName", lambda *a: (str(img), ""))
+    dlg.icon.pick_file()
+    assert dlg.icon_only.isEnabled()
+    dlg.icon_only.setChecked(True)
+    values = dlg.values()
+    assert values["icon"] == "file:My-Beam.png" and values["icon_only"] is True
+    assert (store.icons_dir("dx10") / "My-Beam.png").read_bytes() == img.read_bytes()
+    engine.set_profile_meta(win.rig, "hexbeam", **values)
+
+    # the same image again is reused; a different one with that name gets -1
+    assert store.add_icon("dx10", img) == "My-Beam.png"
+    other = tmp_path / "x" / "My Beam!.png"
+    other.parent.mkdir()
+    QImage(8, 8, QImage.Format_ARGB32).save(str(other))
+    assert store.add_icon("dx10", other) == "My-Beam-1.png"
+
+    dlg = gui.PropertiesDialog(win, win.profiles["tuner"])
+    monkeypatch.setattr(gui.QInputDialog, "getText", lambda *a, **k: ("📡", True))
+    dlg.icon.pick_emoji()
+    engine.set_profile_meta(win.rig, "tuner", **dlg.values())
+    win.reload()
+    hexbeam, tuner = win.grid.tiles["hexbeam"], win.grid.tiles["tuner"]
+    assert hexbeam.icon.icon is not None and hexbeam.icon_only
+    assert tuner.icon.emoji == "📡" and not tuner.icon_only
+    win.grid.grab()
+
+    # a missing file or unknown theme icon just means no graphic
+    engine.set_profile_meta(win.rig, "tuner", icon="theme:no-such-icon-anywhere")
+    engine.set_profile_meta(win.rig, "hexbeam", icon="file:gone.png")
+    win.reload()
+    assert win.grid.tiles["tuner"].icon is None and win.grid.tiles["hexbeam"].icon is None
+    assert not win.grid.tiles["hexbeam"].icon_only
+    win.grid.grab()
