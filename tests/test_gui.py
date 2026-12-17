@@ -403,7 +403,7 @@ def test_tile_icons(win, radio, monkeypatch, tmp_path):
     assert store.add_icon("dx10", other) == "My-Beam-1.png"
 
     dlg = gui.PropertiesDialog(win, win.profiles["tuner"])
-    monkeypatch.setattr(gui.QInputDialog, "getText", lambda *a, **k: ("📡", True))
+    monkeypatch.setattr(gui.EmojiPicker, "get", classmethod(lambda cls, parent: "📡"))
     dlg.icon.pick_emoji()
     engine.set_profile_meta(win.rig, "tuner", **dlg.values())
     win.reload()
@@ -419,3 +419,56 @@ def test_tile_icons(win, radio, monkeypatch, tmp_path):
     assert win.grid.tiles["tuner"].icon is None and win.grid.tiles["hexbeam"].icon is None
     assert not win.grid.tiles["hexbeam"].icon_only
     win.grid.grab()
+
+
+def type_text(widget, text):
+    """Type TEXT into WIDGET, one key press per character."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+    widget.setFocus()
+    for ch in text:
+        key = Qt.Key_Return if ch == "\n" else Qt.Key_unknown
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, ch))
+    QApplication.processEvents()
+
+
+def test_colon_search_in_text_fields(app):
+    assert "📡" in {e.char for e in gui.usable_emoji()}
+    edit = gui.EmojiLineEdit()
+    type_text(edit, "Beam :sat")
+    rows = list(edit.emoji_rows)
+    assert edit.emoji_popup.popup().isVisible() and rows[0].startswith("🛰️")
+    edit.emoji_chosen(next(r for r in rows if r.startswith("📡")))
+    assert edit.text() == "Beam 📡"
+    edit.emoji_popup.popup().hide()
+
+    for text in ("20m:FT8", "Tuner: on", "x :a"):  # colon inside a word, then a space, one letter
+        e = gui.EmojiLineEdit()
+        type_text(e, text)
+        assert not e.emoji_popup.popup().isVisible(), text
+
+    # the multi-line button text, with an emoji already before the cursor
+    b = gui.ButtonText("📡 Hex\n")
+    b.moveCursor(gui.QTextCursor.End)
+    type_text(b, "20m :anten")
+    b.emoji_chosen(next(r for r in b.emoji_rows if r.startswith("📡")))
+    assert b.text() == "📡 Hex\n20m 📡"
+    b.emoji_popup.popup().hide()
+
+
+def test_emoji_picker(app, monkeypatch):
+    dlg = gui.EmojiPicker()
+    assert dlg.list.count() > 50  # the first category
+    dlg.search.setText("antenna")
+    found = [dlg.list.item(i).data(Qt.UserRole) for i in range(dlg.list.count())]
+    assert "📡" in found and not dlg.tabs.isEnabled()
+    dlg.search.setText("👨‍🔧")  # pasted: offered as typed
+    assert dlg.list.count() == 1 and dlg.list.item(0).data(Qt.UserRole) == "👨‍🔧"
+    dlg.pick(dlg.list.item(0))
+    assert dlg.chosen == "👨‍🔧" and dlg.result() == QDialog.Accepted
+
+    box = gui.emoji_button(gui.ButtonText("Hex "))
+    box.edit.moveCursor(gui.QTextCursor.End)
+    monkeypatch.setattr(gui.EmojiPicker, "get", classmethod(lambda cls, parent: "📡"))
+    box.picker_button.click()
+    assert box.edit.text() == "Hex 📡"

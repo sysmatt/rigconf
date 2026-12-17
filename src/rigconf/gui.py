@@ -5,26 +5,29 @@ while an action runs, so other programs can use the radio the rest of the
 time. Radio work runs in a background thread; the window stays responsive.
 """
 
+import re
 import sys
 import threading
+from functools import lru_cache
 from pathlib import Path
 
 try:
     from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
     from PySide6.QtGui import (
-        QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap,
-        QRegularExpressionValidator, QTextLayout, QTextOption,
+        QAction, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPen,
+        QPixmap, QRawFont, QRegularExpressionValidator, QStandardItem, QStandardItemModel, QTextCursor,
+        QTextLayout, QTextOption,
     )
     from PySide6.QtWidgets import (
-        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QCompleter, QDialog,
         QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
         QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-        QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
+        QPushButton, QSizePolicy, QTabBar, QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     QObject = None
 
-from . import engine, radios, store, tiles
+from . import emoji, engine, radios, store, tiles
 from .cat import CatError
 
 SETUP = "\x00setup"  # combo item data for "Set up radios…"
@@ -366,11 +369,213 @@ if QObject is not None:
                 p.drawText(QRectF(r.left() + 5, top + i * lh, r.width() - 10, lh), Qt.AlignCenter, line)
             p.restore()
 
-    class ButtonText(QPlainTextEdit):
-        """Button text: two lines high, Enter starts a new line on the button."""
+    # --- emoji -------------------------------------------------------------
+
+    def u16len(text):
+        """Length of TEXT as Qt counts it (UTF-16 units: an emoji is often 2)."""
+        return len(text.encode("utf-16-le")) // 2
+
+    def u16head(text, n):
+        """The first N UTF-16 units of TEXT, as a Python string."""
+        return text.encode("utf-16-le")[: n * 2].decode("utf-16-le", errors="ignore")
+
+    @lru_cache(maxsize=1)
+    def usable_emoji():
+        """The emoji the installed emoji font can draw. The data is newer than
+        most fonts, so drop the Emoji versions the font doesn't (mostly) have,
+        and anything else it lacks. All of them if there's no emoji font."""
+        every = emoji.all_emoji()
+        families = [f for f in QFontDatabase.families() if "emoji" in f.lower()]
+        if not families:
+            return every
+        raw = QRawFont.fromFont(QFont(next((f for f in families if "color" in f.lower()), families[0])))
+        if not raw.isValid():
+            return every
+
+        def drawable(e):
+            return all(raw.supportsCharacter(ord(c)) for c in e.char if ord(c) > 0x7F and c not in "\u200d\ufe0f")
+
+        top = 0.0
+        for v in sorted({e.version for e in every}):
+            singles = [e for e in every if e.version == v and len(e.char.replace("\ufe0f", "")) == 1]
+            if singles and sum(map(drawable, singles)) < 0.9 * len(singles):
+                break
+            top = v
+        return tuple(e for e in every if e.version <= top and drawable(e))
+
+    class EmojiCompletion:
+        """":" search for a text field: typing :sat (a ":" that starts a word,
+        then two or more letters) pops up matching emoji; Enter or Tab puts
+        the chosen one in place of :sat, Esc or a space closes the list."""
+
+        TRIGGER = re.compile(r"(?:^|(?<=\s)):([^\s:]{2,})$")
+
+        def init_emoji(self):
+            self.emoji_popup = QCompleter(self)
+            self.emoji_popup.setWidget(self)
+            self.emoji_popup.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+            self.emoji_popup.setMaxVisibleItems(8)
+            font = QFont(self.font())
+            font.setPointSizeF(font.pointSizeF() * 1.3)
+            self.emoji_popup.popup().setFont(font)
+            self.emoji_model = QStandardItemModel(self.emoji_popup)
+            self.emoji_popup.setModel(self.emoji_model)
+            self.emoji_popup.activated.connect(self.emoji_chosen)
+            self.emoji_rows, self.emoji_token = {}, ""
+
+        def emoji_key(self, e):
+            """True if E is for the open popup (Enter, Tab, Esc), not the field."""
+            if self.emoji_popup.popup().isVisible() and e.key() in (
+                    Qt.Key_Enter, Qt.Key_Return, Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab):
+                e.ignore()
+                return True
+            return False
+
+        def emoji_update(self):
+            m = self.TRIGGER.search(self.text_before_cursor())
+            hits = emoji.search(m.group(1), usable_emoji(), limit=40) if m else []
+            if not hits:
+                self.emoji_popup.popup().hide()
+                return
+            self.emoji_model.clear()
+            self.emoji_rows = {}
+            for e in hits:
+                text = f"{e.char}  {e.name}"
+                self.emoji_rows[text] = e.char
+                self.emoji_model.appendRow(QStandardItem(text))
+            self.emoji_token = m.group(0)
+            rect = self.cursorRect()
+            rect.setWidth(300)
+            self.emoji_popup.complete(rect)
+            self.emoji_popup.popup().setCurrentIndex(self.emoji_model.index(0, 0))
+
+        def emoji_chosen(self, text):
+            if char := self.emoji_rows.get(text):
+                self.replace_before_cursor(self.emoji_token, char)
+
+    class EmojiLineEdit(EmojiCompletion, QLineEdit):
+        """A one-line text field with ":" emoji search."""
 
         def __init__(self, text=""):
-            super().__init__(text)
+            QLineEdit.__init__(self, text)
+            self.init_emoji()
+
+        def keyPressEvent(self, e):
+            if self.emoji_key(e):
+                return
+            super().keyPressEvent(e)
+            self.emoji_update()
+
+        def text_before_cursor(self):
+            return u16head(self.text(), self.cursorPosition())
+
+        def replace_before_cursor(self, token, text):
+            before = self.text_before_cursor()
+            after = self.text()[len(before):]
+            head = before[: len(before) - len(token)] + text
+            self.setText(head + after)
+            self.setCursorPosition(u16len(head))
+
+        def insert_emoji(self, text):
+            self.insert(text)
+
+    class EmojiPicker(QDialog):
+        """Emoji by category, or search by name and keyword ("antenna", "dish")."""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle("Emoji")
+            self.chosen = None
+            self.items = usable_emoji()
+            lay = QVBoxLayout(self)
+            self.search = QLineEdit()
+            self.search.setPlaceholderText("Search, e.g. antenna, radio, sun… or paste an emoji")
+            self.search.setClearButtonEnabled(True)
+            lay.addWidget(self.search)
+            self.tabs = QTabBar()
+            self.tabs.setExpanding(False)
+            for i, name in enumerate(emoji.groups()):
+                first = next((e.char for e in self.items if e.group == i), "?")
+                self.tabs.addTab(first)
+                self.tabs.setTabToolTip(i, name)
+            lay.addWidget(self.tabs)
+            self.list = QListWidget()
+            self.list.setViewMode(QListWidget.IconMode)
+            self.list.setMovement(QListWidget.Static)
+            self.list.setResizeMode(QListWidget.Adjust)
+            self.list.setUniformItemSizes(True)
+            font = QFont(self.list.font())
+            font.setPixelSize(26)
+            self.list.setFont(font)
+            self.list.setGridSize(QSize(44, 44))
+            lay.addWidget(self.list, 1)
+            self.status = QLabel()
+            lay.addWidget(self.status)
+            self.search.textChanged.connect(self.refresh)
+            self.tabs.currentChanged.connect(self.refresh)
+            self.list.itemActivated.connect(self.pick)
+            self.list.itemClicked.connect(self.pick)
+            self.list.currentItemChanged.connect(
+                lambda item, _: self.status.setText(item.toolTip() if item else ""))
+            self.search.returnPressed.connect(lambda: self.list.count() and self.pick(self.list.item(0)))
+            self.resize(470, 400)
+            self.refresh()
+            self.search.setFocus()
+
+        def refresh(self):
+            q = self.search.text().strip()
+            if q and not emoji.WORD.search(q):
+                found = [emoji.Emoji(q, 0.0, -1, "as typed", "")]  # a pasted emoji
+            elif q:
+                found = emoji.search(q, self.items)
+            else:
+                found = [e for e in self.items if e.group == self.tabs.currentIndex()]
+            self.tabs.setEnabled(not q)
+            self.list.clear()
+            for e in found:
+                item = QListWidgetItem(e.char)
+                item.setToolTip(e.name)
+                item.setData(Qt.UserRole, e.char)
+                item.setTextAlignment(Qt.AlignCenter)
+                self.list.addItem(item)
+            self.status.setText(f"{len(found)} found" if q else emoji.groups()[self.tabs.currentIndex()])
+
+        def pick(self, item):
+            self.chosen = item.data(Qt.UserRole)
+            self.accept()
+
+        @classmethod
+        def get(cls, parent):
+            dlg = cls(parent)
+            return dlg.chosen if dlg.exec() else None
+
+    def emoji_button(edit):
+        """EDIT with a 🙂 button beside it that opens the emoji picker."""
+        box = QWidget()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(edit, 1)
+        b = QToolButton()
+        b.setText("🙂")
+        b.setToolTip("Insert an emoji (or type : and a name, e.g. :antenna)")
+
+        def pick():
+            if char := EmojiPicker.get(box.window()):
+                edit.insert_emoji(char)
+                edit.setFocus()
+
+        b.clicked.connect(pick)
+        lay.addWidget(b, 0, Qt.AlignTop)
+        box.edit, box.picker_button = edit, b
+        return box
+
+    class ButtonText(EmojiCompletion, QPlainTextEdit):
+        """Button text: two lines high, Enter starts a new line on the button.
+        Has ":" emoji search."""
+
+        def __init__(self, text=""):
+            QPlainTextEdit.__init__(self, text)
+            self.init_emoji()
             self.setTabChangesFocus(True)
             fm = self.fontMetrics()
             self.setFixedHeight(fm.lineSpacing() * 2 + 2 * self.frameWidth() + 10)
@@ -381,6 +586,25 @@ if QObject is not None:
 
         def setText(self, text):
             self.setPlainText(text)
+
+        def keyPressEvent(self, e):
+            if self.emoji_key(e):
+                return
+            super().keyPressEvent(e)
+            self.emoji_update()
+
+        def text_before_cursor(self):
+            c = self.textCursor()
+            return u16head(c.block().text(), c.positionInBlock())
+
+        def replace_before_cursor(self, token, text):
+            c = self.textCursor()
+            c.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, u16len(token))
+            c.insertText(text)
+            self.setTextCursor(c)
+
+        def insert_emoji(self, text):
+            self.insertPlainText(text)
 
     class IconPicker(QWidget):
         """A tile graphic: an image file, an emoji or a theme icon, or none."""
@@ -426,12 +650,8 @@ if QObject is not None:
                 self.set_value(f"file:{Path(path).name}", source=path)
 
         def pick_emoji(self):
-            current = self.value[6:] if self.value.startswith("emoji:") else ""
-            text, ok = QInputDialog.getText(
-                self, "Tile emoji",
-                "Type or paste an emoji (the desktop's picker: Meta+. on KDE, Ctrl+. on GNOME):", text=current)
-            if ok and text.strip():
-                self.set_value(f"emoji:{text.strip()}")
+            if char := EmojiPicker.get(self.window()):
+                self.set_value(f"emoji:{char}")
 
         def pick_theme(self):
             current = self.value[6:] if self.value.startswith("theme:") else ""
@@ -584,10 +804,10 @@ if QObject is not None:
             form = QFormLayout(self)
             self.button = ButtonText(profile.meta.get("button", ""))
             self.button.setPlaceholderText(profile.name)
-            self.tooltip = QLineEdit(profile.meta.get("tooltip", ""))
+            self.tooltip = EmojiLineEdit(profile.meta.get("tooltip", ""))
             self.tooltip.setPlaceholderText(profile.meta.get("note", ""))
-            self.note = QLineEdit(profile.meta.get("note", ""))
-            form.addRow("Button text:", self.button)
+            self.note = EmojiLineEdit(profile.meta.get("note", ""))
+            form.addRow("Button text:", emoji_button(self.button))
             self.color = ColorPicker(profile.meta.get("color"))
             self.icon = IconPicker(profile.meta.get("icon"), profile.path.parent.parent.name)
             self.icon_only = QCheckBox("Icon only (no text on the tile)")
@@ -626,14 +846,14 @@ if QObject is not None:
             self.name.setPlaceholderText("e.g. hexbeam")
             self.button = ButtonText()
             self.button.setPlaceholderText("(the profile name)")
-            self.tooltip = QLineEdit()
+            self.tooltip = EmojiLineEdit()
             self.color = ColorPicker()
             self.icon = IconPicker("", rig.name)
             self.icon_only = QCheckBox("Icon only (no text on the tile)")
             self.icon.on_change = lambda: self.icon_only.setEnabled(bool(self.icon.value))
             self.icon.on_change()
             form.addRow("Profile name:", self.name)
-            form.addRow("Button text:", self.button)
+            form.addRow("Button text:", emoji_button(self.button))
             form.addRow("Tooltip:", self.tooltip)
             form.addRow("Color:", self.color)
             form.addRow("Icon:", self.icon)

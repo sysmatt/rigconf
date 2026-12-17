@@ -10,8 +10,13 @@ exists; this file records what was agreed and why. Update both as work lands.
 - Shows when another program holds a rig's port; buttons greyed until it's closed.
 - Optional button text, tooltip and color per profile, in the profile's `[meta]`.
 - Tile matrix (steps 1-3 below), built 2026-12-17.
-- Tile icons (step 4), built 2026-12-17. Until steps 5 and 6, "Emoji…" and
-  "Theme icon…" ask for the emoji / icon name in a plain prompt.
+- Tile icons (step 4), built 2026-12-17. Until step 6, "Theme icon…" asks
+  for the icon name in a plain prompt.
+- Emoji (step 5), built 2026-12-17: data from Emoji 18.0 / CLDR 48
+  (1,923 emoji, `tools/gen_emoji.py`). The lists hide emoji the installed
+  emoji font can't draw, found by checking the font at start-up (Noto Color
+  Emoji here covers up to Emoji 17.0). A pasted emoji in the picker's search
+  box is offered as typed.
 - The CLI and GUI share the same files.
 - Left out on purpose: "matches now" marks, always-on-top, 1-9 shortcut keys,
   rigctld (close WSJT-X before switching profiles).
@@ -108,7 +113,7 @@ cols = 4
 | 2 | Tile grid widget: drawing, wrapped text, drag to move / swap, window fits grid | medium, **done** |
 | 3 | Right-click insert / remove rows and columns, tile size | small, **done** |
 | 4 | Icons: image file (copied), emoji, theme icon; icon row in Properties | medium, **done** |
-| 5 | Emoji data, colon search, grid picker | medium |
+| 5 | Emoji data, colon search, grid picker | medium, **done** |
 | 6 | Theme icon browser (searchable list of the theme's icons) | medium |
 
 Steps 1-3 give the matrix and can be tested on their own. 4-5 add graphics
