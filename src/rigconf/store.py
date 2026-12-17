@@ -188,11 +188,15 @@ def latest_snapshot(rig):
     return snaps[-1] if snaps else None
 
 
-# The GUI's own state: button order per rig and the last rig picked.
+# The GUI's own state: the last rig picked and each rig's tile grid.
 
 GUI_HEADER = """\
-# rigconf-gui keeps its button order and last-used rig here. It rewrites this
-# file when you drag buttons around; safe to delete.
+# rigconf-gui's layout. It rewrites this file when you move tiles around, but
+# it's fine to edit (with the GUI closed) or delete.
+#
+# [defaults]: tile size in pixels, and the grid size for a rig seen for the
+# first time. [grid."RIG"]: that rig's grid; [grid."RIG".tiles]: each
+# profile's [row, column], counted from 0 at the top left.
 """
 
 
@@ -215,9 +219,20 @@ def save_gui(state):
     lines = [GUI_HEADER.rstrip("\n"), ""]
     if state.get("last_rig"):
         lines.append(f"last_rig = {_q(state['last_rig'])}")
-    lines += ["", "[order]"]
-    for rig, names in state.get("order", {}).items():
-        lines.append(f"{_q(rig)} = [{', '.join(_q(n) for n in names)}]")
+    defaults = state.get("defaults") or {}
+    if defaults:
+        lines += ["", "[defaults]"]
+        lines += [f"{k} = {int(v)}" for k, v in defaults.items()]
+    for rig, grid in (state.get("grid") or {}).items():
+        lines += ["", f"[grid.{_q(rig)}]", f"rows = {int(grid['rows'])}", f"cols = {int(grid['cols'])}"]
+        lines += ["", f"[grid.{_q(rig)}.tiles]"]
+        for name, (r, c) in (grid.get("tiles") or {}).items():
+            lines.append(f"{_q(name)} = [{int(r)}, {int(c)}]")
+    # Button order from before the grid, kept until each rig's grid is made.
+    order = {r: n for r, n in (state.get("order") or {}).items() if r not in (state.get("grid") or {})}
+    if order:
+        lines += ["", "[order]"]
+        lines += [f"{_q(rig)} = [{', '.join(_q(n) for n in names)}]" for rig, names in order.items()]
     text = "\n".join(lines) + "\n"
     tomllib.loads(text)
     path = gui_path()

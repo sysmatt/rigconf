@@ -9,20 +9,21 @@ import sys
 import threading
 
 try:
-    from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
+    from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
     from PySide6.QtGui import (
         QAction, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap, QRegularExpressionValidator,
+        QFontMetricsF, QTextLayout, QTextOption,
     )
     from PySide6.QtWidgets import (
-        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
-        QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
-        QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QPushButton, QStyle,
-        QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+        QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+        QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget,
+        QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QTableWidget,
+        QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     QObject = None
 
-from . import engine, radios, store
+from . import engine, radios, store, tiles
 from .cat import CatError
 
 SETUP = "\x00setup"  # combo item data for "Set up radios…"
@@ -93,40 +94,225 @@ def mix(a, b, t):
 
 if QObject is not None:
 
-    COLOR_ROLE = Qt.UserRole + 1
+    def wrap(font, text, width, max_lines=3):
+        """TEXT broken into at most MAX_LINES lines of WIDTH pixels; the last
+        one is cut short with "…" if there's more. A newline forces a break."""
+        fm = QFontMetricsF(font)
+        lines = []
+        for para in text.split("\n"):
+            layout = QTextLayout(para, font)
+            opt = QTextOption()
+            opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            layout.setTextOption(opt)
+            layout.beginLayout()
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(width)
+                lines.append(para[line.textStart():line.textStart() + line.textLength()].strip())
+            layout.endLayout()
+        if len(lines) > max_lines:
+            rest = " ".join(lines[max_lines - 1:])
+            lines = lines[:max_lines - 1] + [fm.elidedText(rest + " …", Qt.ElideRight, width)]
+        return lines
 
-    class ButtonDelegate(QStyledItemDelegate):
-        """Draws each profile as a button: a 2 px outline and a faint face,
-        mixed from the theme's colors so they show in light and dark themes,
-        or from the profile's own color. Text stays in the theme's text color."""
+    def submenu(menu, title):
+        """A submenu owned by MENU. (menu.addMenu(title) can leave it owned by
+        Python alone, and some PySide6 versions free it before it's shown.)"""
+        sub = QMenu(title, menu)
+        menu.addMenu(sub)
+        return sub
 
-        def paint(self, painter, option, index):
-            pal = option.palette
+    class Tile:
+        """What one profile's tile shows."""
+
+        def __init__(self, name, text, tooltip="", color=None):
+            self.name, self.text, self.tooltip, self.color = name, text, tooltip, color
+
+    class TileGrid(QWidget):
+        """Profiles as square tiles in a rows x columns grid. Click a tile to
+        apply it; drag it to another slot to move it (or swap with the tile
+        there). Empty slots show as faint dashed outlines."""
+
+        clicked = Signal(str)
+        moved = Signal()
+        GAP = 6
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.grid = tiles.Grid(1, 1)
+            self.tiles = {}  # name -> Tile
+            self.tile_px = tiles.DEFAULTS["tile"]
+            self.usable = True  # tiles can be clicked (radio there and free)
+            self.movable = True  # tiles can be dragged (nothing running)
+            self.hover = None  # (row, col) under the mouse
+            self.press = None  # (name, QPoint) of a left press
+            self.drag = None  # name of the tile being dragged
+            self.drag_pos = QPoint()
+            self.setMouseTracking(True)
+            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+        def set_content(self, grid, tile_list, size):
+            self.grid, self.tile_px = grid, size
+            self.tiles = {t.name: t for t in tile_list}
+            self.drag = self.press = None
+            self.updateGeometry()
+            self.update()
+
+        def set_state(self, usable, movable):
+            if (usable, movable) != (self.usable, self.movable):
+                self.usable, self.movable = usable, movable
+                self.update()
+
+        def tile_names(self):
+            """Profile names in reading order."""
+            return [n for n, _ in sorted(self.grid.tiles.items(), key=lambda t: t[1])]
+
+        # --- geometry ---
+
+        def sizeHint(self):
+            step = self.tile_px + self.GAP
+            return QSize(self.grid.cols * step + self.GAP, self.grid.rows * step + self.GAP)
+
+        def minimumSizeHint(self):
+            return self.sizeHint()
+
+        def slot_rect(self, row, col):
+            step = self.tile_px + self.GAP
+            return QRect(self.GAP + col * step, self.GAP + row * step, self.tile_px, self.tile_px)
+
+        def slot_at(self, pos, nearest=False):
+            """(row, col) under POS: only on a tile, or the nearest slot."""
+            step = self.tile_px + self.GAP
+            col, row = int((pos.x() - self.GAP / 2) // step), int((pos.y() - self.GAP / 2) // step)
+            if nearest:
+                return min(max(row, 0), self.grid.rows - 1), min(max(col, 0), self.grid.cols - 1)
+            if 0 <= row < self.grid.rows and 0 <= col < self.grid.cols and self.slot_rect(row, col).contains(pos):
+                return row, col
+            return None
+
+        def name_at(self, pos):
+            slot = self.slot_at(pos)
+            return self.grid.at(*slot) if slot else None
+
+        # --- mouse ---
+
+        def mousePressEvent(self, e):
+            if e.button() == Qt.LeftButton and (name := self.name_at(e.position().toPoint())):
+                self.press = (name, e.position().toPoint())
+
+        def mouseMoveEvent(self, e):
+            pos = e.position().toPoint()
+            if self.press and not self.drag and self.movable and \
+                    (pos - self.press[1]).manhattanLength() >= QApplication.startDragDistance():
+                self.drag = self.press[0]
+            if self.drag:
+                self.drag_pos = pos
+                self.update()
+            slot = self.slot_at(pos)
+            if slot != self.hover:
+                self.hover = slot
+                self.update()
+
+        def mouseReleaseEvent(self, e):
+            pos = e.position().toPoint()
+            if self.drag:
+                name, self.drag = self.drag, None
+                target = self.slot_at(pos, nearest=True)
+                if target != self.grid.tiles.get(name):
+                    self.grid.move(name, *target)
+                    self.moved.emit()
+                self.update()
+            elif self.press and self.name_at(pos) == self.press[0] and self.usable:
+                self.clicked.emit(self.press[0])
+            self.press = None
+
+        def leaveEvent(self, e):
+            self.hover = None
+            self.update()
+
+        def event(self, e):
+            if e.type() == QEvent.ToolTip:
+                name = self.name_at(e.pos())
+                if name and self.tiles[name].tooltip:
+                    QToolTip.showText(e.globalPos(), self.tiles[name].tooltip, self)
+                else:
+                    QToolTip.hideText()
+                return True
+            return super().event(e)
+
+        # --- drawing ---
+
+        def paintEvent(self, e):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            pal = self.palette()
+            bg, fg = pal.window().color(), pal.windowText().color()
+            target = self.slot_at(self.drag_pos, nearest=True) if self.drag else None
+            for r in range(self.grid.rows):
+                for c in range(self.grid.cols):
+                    rect = self.slot_rect(r, c)
+                    name = self.grid.at(r, c)
+                    if name and name != self.drag:
+                        hover = (r, c) == self.hover and self.usable and not self.drag
+                        self.paint_tile(p, rect, self.tiles[name], hover, self.usable)
+                    else:
+                        pen = QPen(mix(bg, fg, 0.22), 1, Qt.DashLine)
+                        p.setPen(pen)
+                        p.setBrush(Qt.NoBrush)
+                        p.drawRoundedRect(rect.adjusted(3, 3, -3, -3), 6, 6)
+                    if (r, c) == target:
+                        p.setPen(QPen(pal.highlight().color(), 2, Qt.DashLine))
+                        p.setBrush(Qt.NoBrush)
+                        p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 7, 7)
+            if self.drag:
+                p.setOpacity(0.75)
+                rect = QRect(0, 0, self.tile_px, self.tile_px)
+                rect.moveCenter(self.drag_pos)
+                self.paint_tile(p, rect, self.tiles[self.drag], True, True)
+            p.end()
+
+        def paint_tile(self, p, rect, tile, hover, enabled):
+            """The button look: a 2 px outline and a faint face, mixed from the
+            theme's colors (so it shows in light and dark themes) or from the
+            profile's own color. Text stays in the theme's text color."""
+            pal = self.palette()
             bg, fg, hi = pal.window().color(), pal.windowText().color(), pal.highlight().color()
-            enabled = bool(option.state & QStyle.State_Enabled)
-            hover = bool(option.state & QStyle.State_MouseOver) and enabled
-            own = index.data(COLOR_ROLE)
+            own = QColor(tile.color) if tile.color else None
             if own:
-                own = QColor(own)
                 border, face = own, mix(bg, own, 0.28 if hover else 0.18)
             else:
-                border, face = mix(bg, fg, 0.5), mix(bg, fg, 0.14 if hover else 0.08)
+                border, face = (hi if hover else mix(bg, fg, 0.5)), mix(bg, fg, 0.14 if hover else 0.08)
             text = fg
-            if hover and not own:
-                border = hi
             if not enabled:
                 border, face, text = mix(bg, border, 0.45), mix(bg, face, 0.5), mix(bg, fg, 0.35)
+            r = rect.adjusted(2, 2, -2, -2)
+            p.save()
+            p.setPen(QPen(border, 3 if hover and own else 2))
+            p.setBrush(face)
+            p.drawRoundedRect(r, 6, 6)
+            p.setPen(text)
+            font = self.font()
+            lines = wrap(font, tile.text, r.width() - 10)
+            lh = QFontMetricsF(font).lineSpacing()
+            top = r.center().y() - lh * len(lines) / 2
+            for i, line in enumerate(lines):
+                p.drawText(QRectF(r.left() + 5, top + i * lh, r.width() - 10, lh), Qt.AlignCenter, line)
+            p.restore()
 
-            painter.save()
-            painter.setRenderHint(QPainter.Antialiasing)
-            r = option.rect.adjusted(2, 2, -2, -2)
-            painter.setPen(QPen(border, 3 if hover and own else 2))
-            painter.setBrush(face)
-            painter.drawRoundedRect(r, 6, 6)
-            painter.setPen(text)
-            label = option.fontMetrics.elidedText(index.data(Qt.DisplayRole) or "", Qt.ElideRight, r.width() - 8)
-            painter.drawText(r, Qt.AlignCenter, label)
-            painter.restore()
+    class ButtonText(QPlainTextEdit):
+        """Button text: two lines high, Enter starts a new line on the button."""
+
+        def __init__(self, text=""):
+            super().__init__(text)
+            self.setTabChangesFocus(True)
+            fm = self.fontMetrics()
+            self.setFixedHeight(fm.lineSpacing() * 2 + 2 * self.frameWidth() + 10)
+            self.setToolTip("Long text wraps on the button; press Enter to break the line yourself")
+
+        def text(self):
+            return self.toPlainText()
+
+        def setText(self, text):
+            self.setPlainText(text)
 
     class ColorPicker(QWidget):
         """None, the standard colors, a custom pick, or #rrggbb typed in."""
@@ -259,7 +445,7 @@ if QObject is not None:
             super().__init__(parent)
             self.setWindowTitle(f"Profile {profile.name}")
             form = QFormLayout(self)
-            self.button = QLineEdit(profile.meta.get("button", ""))
+            self.button = ButtonText(profile.meta.get("button", ""))
             self.button.setPlaceholderText(profile.name)
             self.tooltip = QLineEdit(profile.meta.get("tooltip", ""))
             self.tooltip.setPlaceholderText(profile.meta.get("note", ""))
@@ -292,7 +478,7 @@ if QObject is not None:
             self.name = QLineEdit()
             self.name.setValidator(QRegularExpressionValidator(NAME_RX))
             self.name.setPlaceholderText("e.g. hexbeam")
-            self.button = QLineEdit()
+            self.button = ButtonText()
             self.button.setPlaceholderText("(the profile name)")
             self.tooltip = QLineEdit()
             self.color = ColorPicker()
@@ -528,27 +714,12 @@ if QObject is not None:
             bl.addWidget(self.banner_button)
             lay.addWidget(self.banner)
 
-            self.grid = QListWidget()
-            # ListMode + LeftToRight + wrapping lays items out as a grid while
-            # keeping InternalMove a real reorder of the list.
-            self.grid.setViewMode(QListView.ListMode)
-            self.grid.setFlow(QListView.LeftToRight)
-            self.grid.setWrapping(True)
-            self.grid.setResizeMode(QListView.Adjust)
-            self.grid.setUniformItemSizes(True)
-            self.grid.setSpacing(4)
-            self.grid.setDragDropMode(QAbstractItemView.InternalMove)
-            self.grid.setDefaultDropAction(Qt.MoveAction)
-            self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
+            self.grid = TileGrid()
+            self.grid.clicked.connect(self.clicked)
+            self.grid.moved.connect(self.save_layout)
             self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
             self.grid.customContextMenuRequested.connect(self.context_menu)
-            self.grid.itemClicked.connect(self.clicked)
-            self.grid.model().rowsMoved.connect(lambda *a: QTimer.singleShot(0, self.save_order))
-            self.grid.setItemDelegate(ButtonDelegate(self.grid))
-            self.grid.setMouseTracking(True)
-            self.grid.viewport().setAttribute(Qt.WA_Hover)
-            self.grid.setStyleSheet("QListWidget { border: none; background: transparent; }")
-            lay.addWidget(self.grid, 1)
+            lay.addWidget(self.grid, 0, Qt.AlignHCenter)
 
             bottom = QHBoxLayout()
             self.capture_btn = QPushButton("+ Capture…")
@@ -556,6 +727,9 @@ if QObject is not None:
             self.capture_btn.clicked.connect(self.capture)
             self.status_text = QLabel()
             self.status_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            # Long messages mustn't widen the window, which fits the tile grid.
+            self.status_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            self.status_text.setMinimumWidth(80)
             self.progress = QProgressBar()
             self.progress.setMaximumWidth(120)
             self.progress.setTextVisible(False)
@@ -573,7 +747,7 @@ if QObject is not None:
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.poll)
             self.timer.start(POLL_MS)
-            self.resize(460, 300)
+            lay.setSizeConstraint(QLayout.SetFixedSize)  # the window fits the grid
             self.reload()
             if not self.cfg.get("rigs"):
                 QTimer.singleShot(0, self.setup)
@@ -632,7 +806,7 @@ if QObject is not None:
         def load_rig(self):
             name = self.rig_name()
             self.rig, self.items, self.profiles = None, None, {}
-            self.grid.clear()
+            grid, tile_list = tiles.Grid(1, 1), []
             if name:
                 try:
                     self.rig = engine.rig_from_config(name, self.cfg)
@@ -644,39 +818,42 @@ if QObject is not None:
                     except SystemExit:
                         self.items = None
                     self.profiles = {p.name: p for p in engine.profiles(name)}
-                    for pname in self.ordered():
-                        p = self.profiles[pname]
-                        item = QListWidgetItem(p.button)
-                        item.setData(Qt.UserRole, pname)
-                        item.setData(COLOR_ROLE, color_value(p.meta.get("color")))
-                        item.setTextAlignment(Qt.AlignCenter)
+                    for p in self.profiles.values():
                         tip = p.tooltip
                         if "error" in p.meta:
                             tip = f"can't read {p.path}: {p.meta['error']}"
-                        item.setToolTip(tip or f"{len(p.settings)} settings")
-                        self.grid.addItem(item)
-            self.size_buttons()
+                        tile_list.append(Tile(p.name, p.button, tip or f"{len(p.settings)} settings",
+                                              color_value(p.meta.get("color"))))
+                    saved = self.gui.get("grid", {}).get(name)
+                    grid = tiles.Grid.from_state(saved, self.gui.get("defaults"))
+                    order = self.gui.get("order", {}).get(name, [])
+                    if grid.place(self.profiles, order) or saved is None:
+                        self.save_layout(grid)
+            self.grid.set_content(grid, tile_list, self.tile_size())
             self.update_state()
 
-        def ordered(self):
-            saved = self.gui.get("order", {}).get(self.rig.name, [])
-            first = [n for n in saved if n in self.profiles]
-            return first + sorted(n for n in self.profiles if n not in first)
+        def tile_size(self):
+            return tiles._int(self.gui.get("defaults", {}).get("tile"), tiles.DEFAULTS["tile"])
 
-        def size_buttons(self):
-            fm = self.grid.fontMetrics()
-            texts = [self.grid.item(i).text() for i in range(self.grid.count())]
-            w = max([fm.horizontalAdvance(t) for t in texts] + [80]) + 28
-            self.grid.setGridSize(QSize(w + 8, fm.height() + 30))
-            for i in range(self.grid.count()):
-                self.grid.item(i).setSizeHint(QSize(w, fm.height() + 22))
-
-        def save_order(self):
+        def save_layout(self, grid=None):
+            """Save the selected rig's grid (default: as shown) to gui.toml."""
             if not self.rig:
                 return
-            names = [self.grid.item(i).data(Qt.UserRole) for i in range(self.grid.count())]
-            self.gui.setdefault("order", {})[self.rig.name] = names
+            grid = grid or self.grid.grid
+            self.gui.setdefault("defaults", dict(tiles.DEFAULTS))
+            self.gui.setdefault("grid", {})[self.rig.name] = grid.state()
             self.save_gui()
+
+        def change_grid(self, fn):
+            """Run FN on the shown grid, then save and redraw."""
+            if fn(self.grid.grid) is not False:
+                self.save_layout()
+                self.grid.set_content(self.grid.grid, list(self.grid.tiles.values()), self.tile_size())
+
+        def set_tile_size(self, size):
+            self.gui.setdefault("defaults", dict(tiles.DEFAULTS))["tile"] = size
+            self.save_gui()
+            self.grid.set_content(self.grid.grid, list(self.grid.tiles.values()), size)
 
         def save_gui(self):
             try:
@@ -709,10 +886,7 @@ if QObject is not None:
             self.banner_button.setText("Scan radio")
             self.banner_button.setEnabled(not self.busy)
             usable = self.radio_problem() is None and self.items is not None and not self.busy
-            for i in range(self.grid.count()):
-                item = self.grid.item(i)
-                flags = item.flags()
-                item.setFlags(flags | Qt.ItemIsEnabled if usable else flags & ~Qt.ItemIsEnabled)
+            self.grid.set_state(usable, not self.busy)
             self.capture_btn.setEnabled(usable)
             self.combo.setEnabled(not self.busy)
             self.undo_btn.setEnabled(usable)
@@ -735,7 +909,7 @@ if QObject is not None:
         def changeEvent(self, event):
             super().changeEvent(event)
             if event.type() == event.Type.PaletteChange:
-                self.grid.viewport().update()
+                self.grid.update()
             if event.type() == event.Type.ActivationChange and self.isActiveWindow():
                 self.reload()
 
@@ -829,11 +1003,9 @@ if QObject is not None:
             self.combo.blockSignals(False)
             self.reload()
 
-        def clicked(self, item):
-            if not item.flags() & Qt.ItemIsEnabled:
-                return
-            self.grid.clearSelection()
-            self.apply(item.data(Qt.UserRole))
+        def clicked(self, name):
+            if self.grid.usable:
+                self.apply(name)
 
         def apply(self, name, only=(), dry_run=False):
             label = name + (f" ({', '.join(only)})" if only else "")
@@ -866,7 +1038,8 @@ if QObject is not None:
             self.run(lambda rig, rep: engine.discover(rig, rep=rep),
                      f"Scanning {self.rig.name}'s menus (takes a minute)…", done)
 
-        def capture(self):
+        def capture(self, at=None):
+            """Capture a new profile; AT is the (row, col) slot to put it in."""
             if not self.items:
                 return
             dlg = CaptureDialog(self, self.rig, list(self.items), self.profiles)
@@ -880,6 +1053,9 @@ if QObject is not None:
             def done(job, res):
                 path, n = res
                 self.say(f"{self.rig.model.name} -> {name} ({n} settings)", str(path))
+                if at is not None and self.grid.grid.at(*at) is None:
+                    self.grid.grid.tiles[name] = at
+                    self.save_layout()
                 self.load_rig()
 
             self.run(
@@ -889,16 +1065,20 @@ if QObject is not None:
             )
 
         def context_menu(self, pos):
-            item = self.grid.itemAt(pos)
+            slot = self.grid.slot_at(pos)
+            name = self.grid.grid.at(*slot) if slot else None
             menu = QMenu(self)
-            if item is None:
-                menu.addAction("Capture a new profile…", self.capture).setEnabled(self.capture_btn.isEnabled())
+            if name is None:
+                menu.addAction("Capture a new profile here…", lambda: self.capture(at=slot)).setEnabled(
+                    self.capture_btn.isEnabled() and slot is not None)
                 menu.addAction("Open profiles folder", self.open_folder).setEnabled(self.rig is not None)
-                menu.exec(self.grid.viewport().mapToGlobal(pos))
+                if slot and self.rig:
+                    menu.addSeparator()
+                    self.grid_actions(menu, *slot)
+                menu.exec(self.grid.mapToGlobal(pos))
                 return
-            name = item.data(Qt.UserRole)
             p = self.profiles[name]
-            usable = bool(item.flags() & Qt.ItemIsEnabled)
+            usable = self.grid.usable
 
             def add(text, fn, enabled=True):
                 a = QAction(text, menu)
@@ -907,7 +1087,7 @@ if QObject is not None:
                 menu.addAction(a)
 
             add("Apply", lambda: self.apply(name), usable)
-            only = menu.addMenu("Apply only")
+            only = submenu(menu, "Apply only")
             only.setEnabled(usable)
             for sec, desc, n in engine.sections_in(self.rig, list(p.settings)):
                 a = only.addAction(f"@{sec}  ({n})")
@@ -919,7 +1099,7 @@ if QObject is not None:
             menu.addSeparator()
             add("Update from radio", lambda: self.recapture(name), usable)
             add("Properties…", lambda: self.properties(name))
-            colors = menu.addMenu("Color")
+            colors = submenu(menu, "Color")
             current = color_value(p.meta.get("color"))
             for cname, value in [("None", None)] + list(COLORS.items()):
                 a = colors.addAction(dot(value) if value else QIcon(), cname)
@@ -934,7 +1114,28 @@ if QObject is not None:
             add("Edit file", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.path))))
             add("Rename…", lambda: self.rename(name))
             add("Delete…", lambda: self.delete(name))
-            menu.exec(self.grid.viewport().mapToGlobal(pos))
+            menu.addSeparator()
+            self.grid_actions(submenu(menu, "Grid"), *slot)
+            menu.exec(self.grid.mapToGlobal(pos))
+
+        def grid_actions(self, menu, row, col):
+            """Insert / remove rows and columns around ROW, COL, and tile size."""
+            g = self.grid.grid
+            menu.addAction("Insert row above", lambda: self.change_grid(lambda g: g.insert_row(row)))
+            menu.addAction("Insert row below", lambda: self.change_grid(lambda g: g.insert_row(row + 1)))
+            menu.addAction("Insert column left", lambda: self.change_grid(lambda g: g.insert_col(col)))
+            menu.addAction("Insert column right", lambda: self.change_grid(lambda g: g.insert_col(col + 1)))
+            menu.addSeparator()
+            a = menu.addAction("Remove this row", lambda: self.change_grid(lambda g: g.remove_row(row)))
+            a.setEnabled(g.rows > 1 and g.row_empty(row))
+            a = menu.addAction("Remove this column", lambda: self.change_grid(lambda g: g.remove_col(col)))
+            a.setEnabled(g.cols > 1 and g.col_empty(col))
+            menu.addSeparator()
+            sizes = submenu(menu, "Tile size")
+            for label, px in tiles.TILE_SIZES.items():
+                a = sizes.addAction(label, lambda _=False, px=px: self.set_tile_size(px))
+                a.setCheckable(True)
+                a.setChecked(px == self.tile_size())
 
         def diff(self, name):
             def done(job, diffs):
@@ -1006,9 +1207,8 @@ if QObject is not None:
             except (Exception, SystemExit) as e:
                 QMessageBox.warning(self, "rigconf", describe(e))
                 return
-            order = self.gui.setdefault("order", {}).get(self.rig.name, [])
-            self.gui["order"][self.rig.name] = [new if n == name else n for n in order]
-            self.save_gui()
+            self.grid.grid.rename(name, new)
+            self.save_layout()
             self.load_rig()
 
         def delete(self, name):
@@ -1021,7 +1221,6 @@ if QObject is not None:
             except OSError as e:
                 QMessageBox.warning(self, "rigconf", str(e))
             self.load_rig()
-            self.save_order()
 
         def open_folder(self):
             folder = store.config_root() / self.rig.name / "profiles"

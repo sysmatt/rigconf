@@ -250,10 +250,15 @@ those.
   not connected (grey) or *in use by* another program (orange). It updates
   every few seconds. **Set up radios…** at the bottom does what
   `rigconf setup` does: it finds radios, lets you rename new ones, and scans them.
-- **Buttons**: one per profile. **Click to apply** it (only the values that
-  differ are written). **Drag** buttons to rearrange them. **Right-click** to
-  apply only some @sections, or for Diff, Dry run, Update from radio,
-  Properties, Edit file, Rename and Delete.
+- **Tiles**: one square button per profile, in a grid. **Click to apply** it
+  (only the values that differ are written). **Drag** a tile to another slot
+  to move it; dropping it on another tile swaps the two. **Right-click** a
+  tile to apply only some @sections, or for Diff, Dry run, Update from radio,
+  Properties, Color, Edit file, Rename and Delete.
+- **Grid**: right-click a tile (its **Grid** menu) or an empty slot to insert
+  a row or column, remove an empty one, or change the tile size (Small,
+  Medium, Large). Right-click an empty slot to capture a new profile into it.
+  The window sizes itself to fit the grid.
 - **Undo** (bottom right) puts back the values the last apply changed. Press
   it again (**Redo**) to re-apply them.
 - **+ Capture…** reads the radio into a new profile: all menu and front-panel
@@ -282,9 +287,33 @@ cyan, blue, purple, pink), a color chooser, or any `#rrggbb` typed in. The
 color is used for the button's outline and a light tint behind its text, so
 the text stays readable in light and dark themes.
 
+Text that doesn't fit on one line wraps (up to three lines). To choose where
+it breaks, press Enter in the button text field; in the file that's a `\n`
+(`button = "FT8\nlow power"`).
+
 The GUI and the CLI share the same files. A profile captured with the CLI
-appears as a new button when the window next gets focus. Button order is
-kept in `~/.config/rigconf/gui.toml`.
+appears in the first empty slot when the window next gets focus; if the grid
+is full, a row is added at the bottom.
+
+The layout is kept in `~/.config/rigconf/gui.toml`: the tile size and the
+grid size for new rigs under `[defaults]`, and each rig's grid and tile
+positions (`[row, column]`, counted from 0 at the top left). It's fine to edit
+with the GUI closed:
+
+```toml
+[defaults]
+tile = 96     # pixels
+rows = 3      # grid size for a rig seen for the first time
+cols = 4
+
+[grid."ft-dx10"]
+rows = 3
+cols = 4
+
+[grid."ft-dx10".tiles]
+"hexbeam" = [0, 0]
+"dipole" = [0, 1]
+```
 
 ## Development
 

@@ -56,11 +56,12 @@ def wait(w, timeout=10):
 
 
 def buttons(w):
-    return [w.grid.item(i).text() for i in range(w.grid.count())]
+    """Button texts in reading order."""
+    return [w.grid.tiles[n].text for n in w.grid.tile_names()]
 
 
-def item(w, name):
-    return next(w.grid.item(i) for i in range(w.grid.count()) if w.grid.item(i).data(Qt.UserRole) == name)
+def center(w, name):
+    return w.grid.slot_rect(*w.grid.grid.tiles[name]).center()
 
 
 def test_window_lists_rigs_and_profiles(win):
@@ -69,13 +70,13 @@ def test_window_lists_rigs_and_profiles(win):
     assert win.combo.itemData(win.combo.count() - 1) == gui.SETUP
     assert buttons(win) == ["hexbeam", "tuner"]
     assert win.banner.isHidden()
-    assert item(win, "hexbeam").flags() & Qt.ItemIsEnabled
+    assert win.grid.usable
 
 
 def test_click_applies_and_undo_puts_it_back(win, radio):
     radio.state.update({"PC": "050", "EX030105": "2"})
     radio.writes.clear()
-    win.clicked(item(win, "hexbeam"))
+    win.clicked("hexbeam")
     wait(win)
     # TUNER SELECT changed, so the tuner state (AC, off here) is set again last
     assert sorted(radio.writes) == [("AC", "000"), ("EX030105", "1"), ("PC", "100")]
@@ -116,7 +117,7 @@ def test_failed_write_opens_the_problem_list(win, radio, monkeypatch):
     shown = []
     monkeypatch.setattr(gui.ChangesDialog, "exec", lambda self: shown.append(self.windowTitle()) or 0)
     radio.state["EX020102"] = "9"
-    win.clicked(item(win, "hexbeam"))
+    win.clicked("hexbeam")
     wait(win)
     assert shown == ["Apply problems"]
 
@@ -126,17 +127,18 @@ def test_busy_port_disables_buttons(win, monkeypatch):
     win.poll()
     assert "in use by wsjtx" in win.combo.itemText(0)
     assert "held by wsjtx" in win.banner_text.text() and not win.banner.isHidden()
-    assert not item(win, "hexbeam").flags() & Qt.ItemIsEnabled
+    assert not win.grid.usable
     monkeypatch.setattr(detect, "port_users", lambda port: [])
     win.poll()
-    assert item(win, "hexbeam").flags() & Qt.ItemIsEnabled
+    assert win.grid.usable
 
 
 def test_order_is_saved_and_new_profiles_go_last(win, radio):
-    win.grid.model().moveRow(win.grid.model().index(1, 0).parent(), 1, win.grid.model().index(0, 0).parent(), 0)
-    QApplication.processEvents()
+    assert win.grid.grid.tiles == {"hexbeam": (0, 0), "tuner": (0, 1)}
+    win.grid.grid.move("tuner", 0, 0)  # swaps with hexbeam
+    win.save_layout()
     assert buttons(win) == ["tuner", "hexbeam"]
-    assert store.load_gui()["order"]["dx10"] == ["tuner", "hexbeam"]
+    assert store.load_gui()["grid"]["dx10"]["tiles"] == {"tuner": [0, 0], "hexbeam": [0, 1]}
     main(["-r", "dx10", "capture", "aaa"])  # made with the CLI meanwhile
     win.reload()
     assert buttons(win) == ["tuner", "hexbeam", "aaa"]
@@ -146,14 +148,19 @@ def test_properties_rename_delete(win, radio, monkeypatch):
     rig = engine.rig_from_config("dx10")
     engine.set_profile_meta(rig, "hexbeam", button="Hex 20m", tooltip="beam, tuner off")
     win.reload()
-    assert item(win, "hexbeam").text() == "Hex 20m"
-    assert item(win, "hexbeam").toolTip() == "beam, tuner off"
+    assert win.grid.tiles["hexbeam"].text == "Hex 20m"
+    assert win.grid.tiles["hexbeam"].tooltip == "beam, tuner off"
     _, settings = store.read_settings(store.profile_path("dx10", "hexbeam"))
     assert settings["PC"] == "100"  # settings kept
 
-    engine.rename_profile(rig, "hexbeam", "beam")
-    win.reload()
-    assert sorted(w for w in win.profiles) == ["beam", "tuner"]
+    win.grid.grid.move("hexbeam", 1, 2)
+    win.save_layout()
+    with monkeypatch.context() as m:
+        m.setattr(gui.QDialog, "exec", lambda self: 1)
+        m.setattr(gui.QLineEdit, "text", lambda self: "beam")
+        win.rename("hexbeam")
+    assert sorted(win.profiles) == ["beam", "tuner"]
+    assert win.grid.grid.tiles["beam"] == (1, 2)  # keeps its place
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     win.delete("beam")
     assert list(win.profiles) == ["tuner"]
@@ -230,7 +237,7 @@ def test_right_click_menu(win, monkeypatch):
             seen["only"] = [a.text() for a in self.actions()[1].menu().actions()]
 
     monkeypatch.setattr(gui, "QMenu", Menu)
-    win.context_menu(win.grid.visualItemRect(item(win, "tuner")).center())
+    win.context_menu(center(win, "tuner"))
     assert seen["top"][:4] == ["Apply", "Apply only", "Diff…", "Dry run…"]
     assert "Delete…" in seen["top"]
     assert "@tuner  (2)" in seen["only"]  # TUNER SELECT is also in @general
@@ -272,8 +279,8 @@ def test_button_color(win, radio, monkeypatch):
     assert not any(b.isChecked() for b in dlg.color.swatches.values())
     engine.set_profile_meta(win.rig, "hexbeam", **dlg.values())
     win.reload()
-    assert item(win, "hexbeam").data(gui.COLOR_ROLE) == "#123456"
-    win.grid.grab()  # paints every button through the delegate
+    assert win.grid.tiles["hexbeam"].color == "#123456"
+    win.grid.grab()  # paints every tile
 
     # kept by Update from radio; cleared with None from the right-click menu
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
@@ -282,7 +289,7 @@ def test_button_color(win, radio, monkeypatch):
     assert win.profiles["hexbeam"].meta["color"] == "#123456"
     win.set_color("hexbeam", None)
     assert "color" not in win.profiles["hexbeam"].meta
-    assert item(win, "hexbeam").data(gui.COLOR_ROLE) is None
+    assert win.grid.tiles["hexbeam"].color is None
 
 
 def test_capture_dialog_memories_box(win, radio, monkeypatch):
@@ -303,3 +310,70 @@ def test_capture_dialog_memories_box(win, radio, monkeypatch):
     wait(win)
     _, chans = store.read_settings(store.profile_path("dx10", "chans"))
     assert chans == {"MT005": mem("003573000", "C", "FT8 80")}
+
+
+def drag(w, src, dst):
+    """Drag with the mouse from point SRC to DST on the tile grid."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent
+
+    def send(kind, pos, buttons):
+        e = QMouseEvent(kind, QPointF(pos), QPointF(w.grid.mapToGlobal(pos)), Qt.LeftButton, buttons, Qt.NoModifier)
+        QApplication.sendEvent(w.grid, e)
+
+    send(QEvent.MouseButtonPress, src, Qt.LeftButton)
+    send(QEvent.MouseMove, (src + dst) / 2, Qt.LeftButton)
+    send(QEvent.MouseMove, dst, Qt.LeftButton)
+    send(QEvent.MouseButtonRelease, dst, Qt.NoButton)
+
+
+def test_drag_moves_and_swaps_tiles_without_applying(win, radio):
+    radio.writes.clear()
+    drag(win, center(win, "hexbeam"), win.grid.slot_rect(2, 3).center())
+    assert win.grid.grid.tiles["hexbeam"] == (2, 3)
+    drag(win, center(win, "tuner"), center(win, "hexbeam"))
+    assert win.grid.grid.tiles == {"tuner": (2, 3), "hexbeam": (0, 1)}
+    assert store.load_gui()["grid"]["dx10"]["tiles"]["tuner"] == [2, 3]
+    assert radio.writes == [] and not win.busy  # a drag isn't a click
+
+
+def test_grid_menu_and_old_order_carried_over(radio, monkeypatch, tmp_path):
+    store.save_gui({"order": {"dx10": ["tuner", "hexbeam"]}})
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: None)
+    w = gui.Window()
+    try:
+        assert w.grid.grid.tiles == {"tuner": (0, 0), "hexbeam": (0, 1)}
+        assert (w.grid.grid.rows, w.grid.grid.cols) == (3, 4)
+        w.change_grid(lambda g: g.insert_row(0))
+        assert w.grid.grid.tiles["tuner"] == (1, 0)
+        w.change_grid(lambda g: g.remove_col(0))  # not empty: nothing happens
+        assert w.grid.grid.cols == 4
+        w.change_grid(lambda g: g.remove_col(3))
+        w.set_tile_size(128)
+        saved = store.load_gui()
+        assert saved["grid"]["dx10"]["rows"] == 4 and saved["grid"]["dx10"]["cols"] == 3
+        assert saved["defaults"]["tile"] == 128 and "order" not in saved
+        assert w.grid.sizeHint().width() == 3 * (128 + w.grid.GAP) + w.grid.GAP
+        w.grid.grab()
+    finally:
+        w.timer.stop()
+        w.close()
+
+
+def test_capture_into_an_empty_slot(win, radio, monkeypatch):
+    def fake_exec(dlg):
+        dlg.name.setText("here")
+        return QDialog.Accepted
+
+    monkeypatch.setattr(gui.CaptureDialog, "exec", fake_exec)
+    win.capture(at=(2, 2))
+    wait(win)
+    assert win.grid.grid.tiles["here"] == (2, 2)
+
+
+def test_long_text_wraps_to_three_lines(app):
+    from PySide6.QtGui import QFont
+    lines = gui.wrap(QFont(), "Hexbeam north 20 m with the tuner off and 100 W", 70)
+    assert len(lines) == 3 and lines[-1].endswith("…")
+    assert gui.wrap(QFont(), "Hex\n20m", 200) == ["Hex", "20m"]
