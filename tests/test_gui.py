@@ -472,3 +472,43 @@ def test_emoji_picker(app, monkeypatch):
     monkeypatch.setattr(gui.EmojiPicker, "get", classmethod(lambda cls, parent: "📡"))
     box.picker_button.click()
     assert box.edit.text() == "Hex 📡"
+
+
+@pytest.fixture
+def fake_icon_theme(tmp_path, app):
+    from PySide6.QtGui import QIcon
+    from .test_themeicons import make_theme
+    make_theme(tmp_path / "icons", "fake", {
+        "48x48/devices": ("Devices", ["audio-card", "network-wireless"]),
+        "48x48/status": ("Status", ["weather-storm", "network-wireless-symbolic"]),
+    })
+    saved = QIcon.themeSearchPaths(), QIcon.themeName(), QIcon.fallbackThemeName()
+    QIcon.setThemeSearchPaths([str(tmp_path / "icons")])
+    QIcon.setThemeName("fake")
+    QIcon.setFallbackThemeName("")
+    yield
+    QIcon.setThemeSearchPaths(saved[0])
+    QIcon.setThemeName(saved[1])
+    QIcon.setFallbackThemeName(saved[2])
+
+
+def test_theme_icon_picker(fake_icon_theme, win, monkeypatch):
+    dlg = gui.ThemeIconPicker()
+    assert dlg.model.names == ["audio-card", "network-wireless", "weather-storm"]  # -symbolic hidden
+    dlg.symbolic.setChecked(True)
+    dlg.search.setText("network")
+    assert dlg.model.names == ["network-wireless", "network-wireless-symbolic"]
+    dlg.search.setText("")
+    dlg.context.setCurrentIndex(dlg.context.findData("Status"))
+    assert dlg.model.names == ["network-wireless-symbolic", "weather-storm"]
+    assert not dlg.model.data(dlg.model.index(1), Qt.DecorationRole).isNull()
+    dlg.pick(dlg.model.index(1))
+    assert dlg.chosen == "weather-storm"
+
+    props = gui.PropertiesDialog(win, win.profiles["tuner"])
+    monkeypatch.setattr(gui.ThemeIconPicker, "get", classmethod(lambda cls, parent, current="": "audio-card"))
+    props.icon.pick_theme()
+    engine.set_profile_meta(win.rig, "tuner", **props.values())
+    win.reload()
+    assert win.grid.tiles["tuner"].icon.icon is not None
+    assert win.profiles["tuner"].meta["icon"] == "theme:audio-card"

@@ -12,7 +12,9 @@ from functools import lru_cache
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+    from PySide6.QtCore import (
+        QAbstractListModel, QEvent, QModelIndex, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal,
+    )
     from PySide6.QtGui import (
         QAction, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPen,
         QPixmap, QRawFont, QRegularExpressionValidator, QStandardItem, QStandardItemModel, QTextCursor,
@@ -20,14 +22,14 @@ try:
     )
     from PySide6.QtWidgets import (
         QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QCompleter, QDialog,
-        QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-        QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+        QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
+        QLayout, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
         QPushButton, QSizePolicy, QTabBar, QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     QObject = None
 
-from . import emoji, engine, radios, store, tiles
+from . import emoji, engine, radios, store, themeicons, tiles
 from .cat import CatError
 
 SETUP = "\x00setup"  # combo item data for "Set up radios…"
@@ -125,14 +127,117 @@ if QObject is not None:
         menu.addMenu(sub)
         return sub
 
-    # Suggestions for "Theme icon…": freedesktop names most icon themes have.
-    THEME_ICONS = (
-        "network-wireless", "network-transmit-receive", "audio-speakers", "audio-input-microphone",
-        "audio-headphones", "media-record", "media-playback-start", "weather-clear", "weather-storm",
-        "weather-few-clouds", "go-home", "computer", "applications-science", "applications-internet",
-        "preferences-system", "emblem-favorite", "emblem-important", "starred", "flag", "dialog-warning",
-        "battery", "utilities-terminal", "mail-send", "call-start",
-    )
+    def current_icon_theme():
+        """(theme name, {icon name: context}) for the desktop's icon theme."""
+        theme = QIcon.themeName() or QIcon.fallbackThemeName() or "hicolor"
+        bases = [p for p in QIcon.themeSearchPaths() if not p.startswith(":")]
+        icons = themeicons.theme_icons(theme, bases)
+        if QIcon.fallbackThemeName() and QIcon.fallbackThemeName() != theme:
+            for name, context in themeicons.theme_icons(QIcon.fallbackThemeName(), bases).items():
+                icons.setdefault(name, context)
+        return theme, icons
+
+    class ThemeIconModel(QAbstractListModel):
+        """Icon names; each icon is only loaded when the view first shows it."""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.names, self.cache = [], {}
+
+        def set_names(self, names):
+            self.beginResetModel()
+            self.names = names
+            self.endResetModel()
+
+        def rowCount(self, parent=QModelIndex()):
+            return 0 if parent.isValid() else len(self.names)
+
+        def data(self, index, role=Qt.DisplayRole):
+            name = self.names[index.row()]
+            if role in (Qt.DisplayRole, Qt.ToolTipRole, Qt.UserRole):
+                return name
+            if role == Qt.DecorationRole:
+                if name not in self.cache:
+                    self.cache[name] = QIcon.fromTheme(name)
+                return self.cache[name]
+            return None
+
+    class ThemeIconPicker(QDialog):
+        """The desktop icon theme's icons: search by name, filter by category."""
+
+        def __init__(self, parent=None, current=""):
+            super().__init__(parent)
+            self.chosen = None
+            self.theme, self.icons = current_icon_theme()
+            self.setWindowTitle(f"Theme icon ({self.theme})")
+            lay = QVBoxLayout(self)
+            top = QHBoxLayout()
+            self.search = QLineEdit(current)
+            self.search.setPlaceholderText("Search icon names, e.g. network, weather, audio")
+            self.search.setClearButtonEnabled(True)
+            self.context = QComboBox()
+            self.context.addItem("All categories", "")
+            for c in sorted(set(self.icons.values())):
+                self.context.addItem(c, c)
+            top.addWidget(self.search, 1)
+            top.addWidget(self.context)
+            lay.addLayout(top)
+            self.model = ThemeIconModel(self)
+            self.list = QListView()
+            self.list.setModel(self.model)
+            self.list.setViewMode(QListView.IconMode)
+            self.list.setMovement(QListView.Static)
+            self.list.setResizeMode(QListView.Adjust)
+            self.list.setUniformItemSizes(True)
+            self.list.setIconSize(QSize(40, 40))
+            self.list.setGridSize(QSize(104, 84))
+            self.list.setWordWrap(True)
+            self.list.setTextElideMode(Qt.ElideMiddle)
+            lay.addWidget(self.list, 1)
+            bottom = QHBoxLayout()
+            self.status = QLabel()
+            self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.symbolic = QCheckBox("Include -symbolic (one-color) icons")
+            bottom.addWidget(self.status, 1)
+            bottom.addWidget(self.symbolic)
+            lay.addLayout(bottom)
+            self.search.textChanged.connect(self.refresh)
+            self.context.currentIndexChanged.connect(self.refresh)
+            self.symbolic.toggled.connect(self.refresh)
+            self.list.activated.connect(self.pick)
+            self.list.clicked.connect(self.pick)
+            self.list.setMouseTracking(True)
+            self.list.entered.connect(lambda i: self.status.setText(i.data(Qt.UserRole)))
+            self.search.returnPressed.connect(lambda: self.model.names and self.pick(self.model.index(0)))
+            self.resize(600, 460)
+            self.refresh()
+            self.search.setFocus()
+
+        def refresh(self):
+            words = self.search.text().lower().split()
+            context = self.context.currentData()
+            names = sorted(
+                n for n, c in self.icons.items()
+                if all(w in n.lower() for w in words) and (not context or c == context)
+                and (self.symbolic.isChecked() or not n.endswith("-symbolic"))
+            )
+            typed = self.search.text().strip()
+            if typed and typed not in self.icons and QIcon.hasThemeIcon(typed):
+                names.insert(0, typed)  # a name the scan missed but the theme has
+            self.model.set_names(names)
+            if not self.icons:
+                self.status.setText(f"No icons found for the {self.theme!r} icon theme.")
+            else:
+                self.status.setText(f"{len(names)} of {len(self.icons)} icons")
+
+        def pick(self, index):
+            self.chosen = index.data(Qt.UserRole)
+            self.accept()
+
+        @classmethod
+        def get(cls, parent, current=""):
+            dlg = cls(parent, current)
+            return dlg.chosen if dlg.exec() else None
 
     class TileIcon:
         """A tile's graphic from the profile's `icon` field: "file:NAME" (in the
@@ -655,14 +760,7 @@ if QObject is not None:
 
         def pick_theme(self):
             current = self.value[6:] if self.value.startswith("theme:") else ""
-            names = [n for n in THEME_ICONS if QIcon.hasThemeIcon(n)]
-            name, ok = QInputDialog.getItem(self, "Theme icon", "Icon name (from your desktop's icon theme):",
-                                            [current] * bool(current) + names, 0, True)
-            name = name.strip()
-            if ok and name:
-                if not QIcon.hasThemeIcon(name):
-                    QMessageBox.warning(self, "rigconf", f"Your icon theme has no icon called {name!r}.")
-                    return
+            if name := ThemeIconPicker.get(self.window(), current):
                 self.set_value(f"theme:{name}")
 
         def save(self):

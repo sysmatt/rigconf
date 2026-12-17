@@ -296,9 +296,12 @@ capturing), or the graphic alone with **Icon only** (`icon_only = true`):
   original moves or is deleted: `icon = "file:hexbeam.png"`.
 - **Emoji…**: one emoji drawn large, chosen in the emoji picker (below):
   `icon = "emoji:📡"`.
-- **Theme icon…**: an icon from your desktop's icon theme (Breeze, Adwaita…)
-  by name: `icon = "theme:network-wireless"`. Icon themes differ between
-  desktops.
+- **Theme icon…**: an icon from your desktop's icon theme (Yaru, Adwaita,
+  Breeze…), picked from a browser with search and a category filter
+  (Devices, Status, Applications…): `icon = "theme:network-server"`. One-color
+  `-symbolic` icons are hidden unless you tick the box. Icon themes differ
+  between desktops, so a profile copied to another desktop may lose its
+  graphic.
 
 If the image file is missing or the theme has no such icon, the tile shows
 its text without a graphic.
