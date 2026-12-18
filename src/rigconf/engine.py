@@ -43,6 +43,7 @@ class RigConf:
     stopbits: int = 1
     rts: bool = False
     dtr: bool = False
+    holdoff: float = None  # None: the radio model's default
     sections: dict = field(default_factory=dict)  # name -> (description, patterns)
 
     @property
@@ -53,7 +54,8 @@ class RigConf:
         # Two programs talking CAT on one port garble each other's replies.
         if users := detect.port_users(self.port):
             raise SystemExit(f"{self.port} is in use by {', '.join(users)}; close it first")
-        return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr)
+        holdoff = self.model.holdoff if self.holdoff is None else self.holdoff
+        return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr, holdoff)
 
 
 def rig_from_config(name, cfg=None, overrides=None):
@@ -722,9 +724,13 @@ def probe_ports(port=None, baud=None):
             "Is the radio on and connected by USB? `rigconf ports` lists every serial port;\n"
             "pass --port to probe a specific one."
         )
-    bauds = [baud] if baud else detect.BAUDS
+    rigs = store.load_config().get("rigs", {})
     probed, skipped = [], []
     for p in ports:
+        # A radio we know is most likely still at its configured baud; trying
+        # that first saves the wait that each wrong guess costs.
+        known = next((r.get("baud") for r in rigs.values() if detect.same_port(r.get("port", ""), p)), None)
+        bauds = [baud] if baud else sorted(detect.BAUDS, key=lambda b: b != known)
         if users := detect.port_users(p):
             skipped.append((p, f"in use by {', '.join(users)} (close it and re-run setup)"))
             continue

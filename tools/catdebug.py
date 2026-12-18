@@ -45,21 +45,21 @@ def raw(port, baud, send, *, stopbits=1, timeout=0.05, settle=0.0, label=""):
     time.sleep(0.2)
 
 
-def after_error(port, baud, wait):
-    """Send a bare ";" (draws "?;"), wait, then ask ID: is the radio still deaf?"""
+def after_error(port, baud, first, wait):
+    """Send FIRST (something that draws "?;"), wait, then ask ID: still deaf?"""
     ser = serial.Serial()
     ser.port, ser.baudrate, ser.timeout = port, baud, 0.05
     ser.rts = ser.dtr = False
     ser.open()
     try:
         ser.reset_input_buffer()
-        ser.write(b";")
+        ser.write(first)
         time.sleep(wait)
         ser.write(b"ID;")
         got, t0 = b"", time.monotonic()
         while time.monotonic() - t0 < 1.0:
             got += ser.read(64)
-        print(f"  ';' then ID; {wait * 1000:>5.0f} ms later -> {got!r}")
+        print(f"  {first.decode():<10} then ID; {wait * 1000:>5.0f} ms later -> {got!r}")
     finally:
         ser.close()
     time.sleep(0.2)
@@ -84,11 +84,26 @@ def main():
         raw(port, baud, cmd, stopbits=2)
 
     print("\nHow long after a \"?;\" does the radio ignore commands?")
-    for wait in (0.05, 0.2, 0.5, 1.0, 2.0):
-        after_error(port, baud, wait)
+    print("(MT099 is memory channel 99: \"?;\" if it's empty, else its contents)")
+    for first in (b";", b"EX010101;", b"MT099;"):
+        for wait in (0.05, 0.5, 0.8, 1.0, 1.2):
+            after_error(port, baud, first, wait)
 
     print("\nrigconf's own probe (all bauds, as setup does it):")
     print(f"  {detect.probe(port)}")
+    time.sleep(0.2)
+
+    print("\nrigconf's own Rig class, an error then a read (holdoff 1.2 s like the FT-891):")
+    try:
+        with Rig(port, baud, holdoff=1.2) as r:
+            try:
+                r.query("EX010101")
+            except Exception as e:  # noqa: BLE001
+                print(f"  EX010101 -> {type(e).__name__}")
+            t0 = time.monotonic()
+            print(f"  then ID -> {r.query('ID')!r} after {time.monotonic() - t0:.2f} s")
+    except Exception as e:  # noqa: BLE001
+        print(f"  {type(e).__name__}: {e}")
     time.sleep(0.2)
 
     print("\nrigconf's own Rig class:")

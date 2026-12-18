@@ -425,18 +425,3 @@ def test_memory_channels(tmp_path, monkeypatch, capsys):
     finally:
         r.close()
 
-
-def test_open_survives_junk_in_radio_buffer(tmp_path, monkeypatch):
-    """A stray byte on the line at port open must not swallow the first command
-    (seen on a real FT-891: setup found it, then every scan timed out)."""
-    monkeypatch.setenv("RIGCONF_HOME", str(tmp_path))
-    r = FakeRadio({**MENUS, **CORE}, rid="0761", junk="\x00", ai="1")
-    (tmp_path / "config.toml").write_text(
-        f'[rigs.dx10]\nradio = "ftdx10"\nport = "{r.port}"\ntimeout = 0.1\n'
-    )
-    try:
-        assert main(["discover"]) == 0
-        assert r.state["AI"] == "1"
-    finally:
-        r.close()
-

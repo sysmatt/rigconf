@@ -20,6 +20,9 @@ BY_ID = "/dev/serial/by-id"
 BAUDS = (38400, 19200, 9600, 4800)  # the CAT RATE menu's choices, most likely first
 PROBE_TIMEOUT = 0.5
 PROBE_ASKS = 3  # times to ask "ID;" at a baud where the radio answers "?;"
+# After an error (including garbage from a probe at the wrong baud) the FT-891
+# ignores everything for 0.5-1 s, so wait this long before asking again.
+DEAF = 1.2
 
 # ID answer -> (radio key in radios.RADIOS, default rig name)
 MODELS = {
@@ -78,7 +81,9 @@ def probe(path, bauds=BAUDS, timeout=PROBE_TIMEOUT):
 
     Raises OSError if the port can't be opened.
     """
-    for baud in bauds:
+    for i, baud in enumerate(bauds):
+        if i:
+            time.sleep(DEAF)  # the last try may have been garbage to the radio
         ser = serial.Serial()
         ser.port, ser.baudrate, ser.timeout = path, baud, 0.05
         ser.exclusive = True
@@ -87,9 +92,9 @@ def probe(path, bauds=BAUDS, timeout=PROBE_TIMEOUT):
         try:
             ser.reset_input_buffer()
             # Plain "ID;": the FT-891 answers a leading ";" (an empty command)
-            # with "?;" and drops what follows it. If junk from a probe at the
-            # wrong baud gets glued onto our command, the radio answers "?;":
-            # it's at this baud, so ask again.
+            # with "?;" and then ignores what follows. If junk from a probe at
+            # the wrong baud gets glued onto our command, the radio answers
+            # "?;": it's at this baud, so wait until it listens and ask again.
             ser.write(b"ID;")
             buf, deadline, asks = b"", time.monotonic() + timeout, 1
             while time.monotonic() < deadline:
@@ -97,7 +102,7 @@ def probe(path, bauds=BAUDS, timeout=PROBE_TIMEOUT):
                 if m := re.search(rb"ID([0-9A-Fa-f]{4});", buf):
                     return baud, m.group(1).decode()
                 if b"?;" in buf and asks < PROBE_ASKS:
-                    time.sleep(0.2)
+                    time.sleep(DEAF)
                     ser.reset_input_buffer()
                     ser.write(b"ID;")
                     buf, deadline, asks = b"", time.monotonic() + timeout, asks + 1
