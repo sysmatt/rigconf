@@ -13,7 +13,7 @@ import time
 
 import serial
 
-SYNC_WAIT = 0.1  # seconds for the radio to answer a bare ";" before we drain it
+RETRY_WAIT = 0.2  # seconds to let the radio settle before asking again
 
 
 class CatError(Exception):
@@ -59,14 +59,10 @@ class Rig:
             if "lock" in str(e):
                 raise serial.SerialException(f"{self.ser.port} is busy: another rigconf is using it") from None
             raise
-        self._sync()
+        self.ser.reset_input_buffer()
         # Auto-information mode makes the radio spew unsolicited updates;
         # turn it off for the session and put it back afterwards.
-        try:
-            ai = self.query("AI")
-        except CatTimeout:
-            self._sync()  # one more go, in case something else garbled it
-            ai = self.query("AI")
+        ai = self._first_query("AI")
         if ai != "0":
             self._saved_ai = ai
             self._send("AI0;")
@@ -80,19 +76,24 @@ class Rig:
         finally:
             self.ser.close()
 
-    def _sync(self):
-        """Start the radio's command parser afresh.
+    def _first_query(self, key, tries=3):
+        """query(KEY), asked again if the radio answers "?;" or nothing.
 
-        Opening the port can put a stray byte on the line, or leave the end
-        of an earlier command (from a probe at the wrong baud) in the radio's
-        buffer. Either one gets glued onto our first command, and the FT-891
-        silently drops a command it can't parse, so the first query would
-        just time out. A bare ";" ends whatever is pending; any "?;" it draws
-        is thrown away.
+        A stray byte from opening the port, or the tail of a probe at the
+        wrong baud, can be waiting in the radio's buffer and get glued onto
+        our first command. The radio then answers "?;" or nothing at all, and
+        the FT-891 also drops the command that follows an error. Asking again
+        after a pause gets a clean answer. (Never "clear" the line with a
+        bare ";": the FT-891 answers that with "?;" and drops what follows.)
         """
-        self._send(";")
-        time.sleep(SYNC_WAIT)
-        self.ser.reset_input_buffer()
+        for attempt in range(tries):
+            try:
+                return self.query(key)
+            except CatError:
+                if attempt == tries - 1:
+                    raise
+                time.sleep(RETRY_WAIT)
+                self.ser.reset_input_buffer()
 
     def _send(self, text):
         self.ser.write(text.encode("ascii"))

@@ -22,6 +22,7 @@ class FakeRadio:
         # Bytes already in the radio's buffer when we connect (a glitch on
         # port open). Like the FT-891, a command it can't parse gets no reply.
         self.junk = junk
+        self.dropping = False
         self.master, slave = os.openpty()
         tty.setraw(slave)
         self.port = os.ttyname(slave)
@@ -34,7 +35,12 @@ class FakeRadio:
     def _handle(self, cmd):
         if self.baud and termios.tcgetattr(self._slave)[5] != getattr(termios, f"B{self.baud}"):
             return  # wrong speed: a real radio would only see garbage
+        if self.dropping:
+            self.dropping = False  # like the FT-891: the command after an error is lost
+            return
         if cmd == "":
+            self._reply("?;")  # FT-891 answers an empty command (a bare ";") like this
+            self.dropping = True
             return
         if self.junk and cmd.startswith(self.junk):
             return

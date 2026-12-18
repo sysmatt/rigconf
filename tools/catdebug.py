@@ -14,6 +14,7 @@ import time
 import serial
 
 sys.path.insert(0, __file__.rsplit("/tools/", 1)[0] + "/src")
+from rigconf import detect  # noqa: E402
 from rigconf.cat import Rig  # noqa: E402
 
 
@@ -44,6 +45,26 @@ def raw(port, baud, send, *, stopbits=1, timeout=0.05, settle=0.0, label=""):
     time.sleep(0.2)
 
 
+def after_error(port, baud, wait):
+    """Send a bare ";" (draws "?;"), wait, then ask ID: is the radio still deaf?"""
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout = port, baud, 0.05
+    ser.rts = ser.dtr = False
+    ser.open()
+    try:
+        ser.reset_input_buffer()
+        ser.write(b";")
+        time.sleep(wait)
+        ser.write(b"ID;")
+        got, t0 = b"", time.monotonic()
+        while time.monotonic() - t0 < 1.0:
+            got += ser.read(64)
+        print(f"  ';' then ID; {wait * 1000:>5.0f} ms later -> {got!r}")
+    finally:
+        ser.close()
+    time.sleep(0.2)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -61,6 +82,14 @@ def main():
     print("\nRaw, 2 stop bits:")
     for cmd in (b";ID;", b"AI;"):
         raw(port, baud, cmd, stopbits=2)
+
+    print("\nHow long after a \"?;\" does the radio ignore commands?")
+    for wait in (0.05, 0.2, 0.5, 1.0, 2.0):
+        after_error(port, baud, wait)
+
+    print("\nrigconf's own probe (all bauds, as setup does it):")
+    print(f"  {detect.probe(port)}")
+    time.sleep(0.2)
 
     print("\nrigconf's own Rig class:")
     for stopbits in (1, 2):
