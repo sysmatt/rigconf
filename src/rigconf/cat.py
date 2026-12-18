@@ -13,7 +13,7 @@ import time
 
 import serial
 
-RETRY_WAIT = 1.2  # seconds to wait before asking again; longer than the FT-891 stays deaf after an error
+RETRY_WAIT = 1.2  # seconds before asking again; the FT-891 ignores everything for ~1 s after garbage
 
 
 class CatError(Exception):
@@ -29,7 +29,7 @@ class Unsupported(CatError):
 
 
 class Rig:
-    def __init__(self, port, baud=38400, timeout=0.5, stopbits=1, rts=False, dtr=False, holdoff=0.0):
+    def __init__(self, port, baud=38400, timeout=0.5, stopbits=1, rts=False, dtr=False):
         # Configure the control lines *before* opening: pyserial asserts
         # RTS/DTR on open by default, and on some setups that keys the
         # transmitter.
@@ -44,10 +44,6 @@ class Rig:
         # once) gets a clear error instead of interleaving commands.
         self.ser.exclusive = True
         self._saved_ai = None
-        # After answering "?;" the FT-891 ignores everything it's sent for
-        # 0.5-1 s. HOLDOFF is how long to wait after a "?;" before sending.
-        self.holdoff = holdoff
-        self._error_at = None
 
     def __enter__(self):
         self.open()
@@ -85,10 +81,11 @@ class Rig:
 
         A stray byte from opening the port, or the tail of a probe at the
         wrong baud, can be waiting in the radio's buffer and get glued onto
-        our first command. The radio then answers "?;" or nothing at all, and
-        the FT-891 also drops the command that follows an error. Asking again
-        after a pause gets a clean answer. (Never "clear" the line with a
-        bare ";": the FT-891 answers that with "?;" and drops what follows.)
+        our first command. The radio then answers "?;", or nothing if the
+        FT-891 took it as garbage (after which it ignores everything for
+        ~1 s). Asking again after a pause gets a clean answer. Never "clear"
+        the line with a bare ";": the FT-891 answers that with "?;" and then
+        ignores everything for ~1 s.
         """
         for attempt in range(tries):
             try:
@@ -100,11 +97,6 @@ class Rig:
                 self.ser.reset_input_buffer()
 
     def _send(self, text):
-        if self._error_at is not None:
-            wait = self._error_at + self.holdoff - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._error_at = None
         self.ser.write(text.encode("ascii"))
         self.ser.flush()
 
@@ -114,10 +106,7 @@ class Rig:
             chunk = self.ser.read_until(b";")
             buf += chunk
             if buf.endswith(b";"):
-                frame = buf[:-1].decode("ascii", errors="replace").strip()
-                if frame == "?":
-                    self._error_at = time.monotonic()
-                return frame
+                return buf[:-1].decode("ascii", errors="replace").strip()
         raise CatTimeout(f"no reply from radio (partial: {buf!r})")
 
     def _await(self, key):
@@ -145,13 +134,7 @@ class Rig:
         deadline = time.monotonic() + self.ser.timeout * 2
         rejected = False
         while True:
-            try:
-                frame = self._frame(deadline)
-            except CatTimeout:
-                if not rejected or not self.holdoff:
-                    raise
-                # The read-back went in while the radio was deaf from the "?;".
-                raise CatError(f"radio rejected {key}{value} (still {self.query(key)!r})") from None
+            frame = self._frame(deadline)
             if frame == "?" and not rejected:
                 rejected = True
             elif frame == "?":

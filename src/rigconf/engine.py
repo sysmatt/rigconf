@@ -43,7 +43,6 @@ class RigConf:
     stopbits: int = 1
     rts: bool = False
     dtr: bool = False
-    holdoff: float = None  # None: the radio model's default
     sections: dict = field(default_factory=dict)  # name -> (description, patterns)
 
     @property
@@ -54,8 +53,7 @@ class RigConf:
         # Two programs talking CAT on one port garble each other's replies.
         if users := detect.port_users(self.port):
             raise SystemExit(f"{self.port} is in use by {', '.join(users)}; close it first")
-        holdoff = self.model.holdoff if self.holdoff is None else self.holdoff
-        return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr, holdoff)
+        return Rig(self.port, self.baud, self.timeout, self.stopbits, self.rts, self.dtr)
 
 
 def rig_from_config(name, cfg=None, overrides=None):

@@ -23,8 +23,9 @@ class FakeRadio:
         # Bytes already in the radio's buffer when we connect (the tail of a
         # probe at the wrong baud); they get glued onto the first command.
         self.junk = junk
-        # Like the FT-891: after an error (a "?;" answer, or garbage at the
-        # wrong baud) ignore everything for this many seconds.
+        # Like the FT-891: after garbage (a bare ";", or bytes at the wrong
+        # baud) ignore everything for this many seconds. Ordinary errors
+        # ("?;" for an unknown key or an empty channel) don't do this.
         self.deaf = deaf
         self.deaf_until = 0.0
         self.master, slave = os.openpty()
@@ -35,18 +36,17 @@ class FakeRadio:
 
     def _reply(self, text):
         os.write(self.master, text.encode())
-        if text == "?;":
-            self.deaf_until = time.monotonic() + self.deaf
 
     def _handle(self, cmd):
         if self.baud and termios.tcgetattr(self._slave)[5] != getattr(termios, f"B{self.baud}"):
-            # Wrong speed: a real radio only sees garbage, which is an error.
+            # Wrong speed: a real radio only sees garbage.
             self.deaf_until = time.monotonic() + self.deaf
             return
         if time.monotonic() < self.deaf_until:
             return
         if cmd == "":
             self._reply("?;")  # what the FT-891 answers to a bare ";"
+            self.deaf_until = time.monotonic() + self.deaf
             return
         if cmd.startswith("MT") and len(cmd) >= 5:
             self._memory(cmd[:5], cmd[5:])

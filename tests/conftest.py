@@ -11,13 +11,8 @@ def quick_tuner_watch(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def quick_deaf_waits(monkeypatch):
-    """The FT-891's real ~1 s deafness after an error would make the tests slow;
+    """The FT-891's real ~1 s deafness after garbage would make the tests slow;
     tests that model it set their own short times."""
-    import dataclasses
-
-    from rigconf import cat, detect, radios
+    from rigconf import cat, detect
     monkeypatch.setattr(detect, "DEAF", 0.01)
     monkeypatch.setattr(cat, "RETRY_WAIT", 0.01)
-    for key, radio in radios.RADIOS.items():
-        if radio.holdoff:
-            monkeypatch.setitem(radios.RADIOS, key, dataclasses.replace(radio, holdoff=0.0))

@@ -20,8 +20,8 @@ BY_ID = "/dev/serial/by-id"
 BAUDS = (38400, 19200, 9600, 4800)  # the CAT RATE menu's choices, most likely first
 PROBE_TIMEOUT = 0.5
 PROBE_ASKS = 3  # times to ask "ID;" at a baud where the radio answers "?;"
-# After an error (including garbage from a probe at the wrong baud) the FT-891
-# ignores everything for 0.5-1 s, so wait this long before asking again.
+# After garbage (a probe at the wrong baud, or a bare ";") the FT-891 ignores
+# everything for 0.8-1 s, so wait this long before asking again.
 DEAF = 1.2
 
 # ID answer -> (radio key in radios.RADIOS, default rig name)
@@ -92,7 +92,7 @@ def probe(path, bauds=BAUDS, timeout=PROBE_TIMEOUT):
         try:
             ser.reset_input_buffer()
             # Plain "ID;": the FT-891 answers a leading ";" (an empty command)
-            # with "?;" and then ignores what follows. If junk from a probe at
+            # with "?;" and then ignores everything for ~1 s. If junk from a probe at
             # the wrong baud gets glued onto our command, the radio answers
             # "?;": it's at this baud, so wait until it listens and ask again.
             ser.write(b"ID;")

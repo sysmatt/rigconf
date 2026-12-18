@@ -93,9 +93,9 @@ def main():
     print(f"  {detect.probe(port)}")
     time.sleep(0.2)
 
-    print("\nrigconf's own Rig class, an error then a read (holdoff 1.2 s like the FT-891):")
+    print("\nrigconf's own Rig class, an error then a read straight after:")
     try:
-        with Rig(port, baud, holdoff=1.2) as r:
+        with Rig(port, baud) as r:
             try:
                 r.query("EX010101")
             except Exception as e:  # noqa: BLE001

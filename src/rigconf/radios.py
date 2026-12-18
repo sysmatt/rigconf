@@ -137,7 +137,6 @@ class Radio:
     groups: tuple = ()  # Group, in menu order
     core: tuple = tuple(NEWCAT_CORE)
     memories: tuple = ()  # memory channel numbers, see channels()
-    holdoff: float = 0.0  # seconds the radio stays deaf after answering "?;"
 
     def labels(self):
         return {k: label for k, (label, _) in self.menus.items()}
@@ -263,7 +262,6 @@ RADIOS = {
         protected=frozenset({"EX0506", "EX0507", "EX0508", "EX0517", "EX1701", "EX1801", "EX1802", "EX1803"}),
         menus=MENUS["ft891"],
         memories=channels(99),
-        holdoff=1.2,  # measured: deaf at 500 ms after "?;", listening again by 1000 ms
         # EX P1 = the radio's menu group.
         groups=(
             Group("agc", "AGC", ("EX01*",)),
