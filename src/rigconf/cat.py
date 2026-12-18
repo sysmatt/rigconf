@@ -13,6 +13,8 @@ import time
 
 import serial
 
+SYNC_WAIT = 0.1  # seconds for the radio to answer a bare ";" before we drain it
+
 
 class CatError(Exception):
     pass
@@ -57,10 +59,14 @@ class Rig:
             if "lock" in str(e):
                 raise serial.SerialException(f"{self.ser.port} is busy: another rigconf is using it") from None
             raise
-        self.ser.reset_input_buffer()
+        self._sync()
         # Auto-information mode makes the radio spew unsolicited updates;
         # turn it off for the session and put it back afterwards.
-        ai = self.query("AI")
+        try:
+            ai = self.query("AI")
+        except CatTimeout:
+            self._sync()  # one more go, in case something else garbled it
+            ai = self.query("AI")
         if ai != "0":
             self._saved_ai = ai
             self._send("AI0;")
@@ -73,6 +79,20 @@ class Rig:
                 self._send(f"AI{self._saved_ai};")
         finally:
             self.ser.close()
+
+    def _sync(self):
+        """Start the radio's command parser afresh.
+
+        Opening the port can put a stray byte on the line, or leave the end
+        of an earlier command (from a probe at the wrong baud) in the radio's
+        buffer. Either one gets glued onto our first command, and the FT-891
+        silently drops a command it can't parse, so the first query would
+        just time out. A bare ";" ends whatever is pending; any "?;" it draws
+        is thrown away.
+        """
+        self._send(";")
+        time.sleep(SYNC_WAIT)
+        self.ser.reset_input_buffer()
 
     def _send(self, text):
         self.ser.write(text.encode("ascii"))

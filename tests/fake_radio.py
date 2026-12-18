@@ -7,7 +7,7 @@ import tty
 
 
 class FakeRadio:
-    def __init__(self, state, rid="0761", readonly=(), ai="0", baud=None, slow=None, slow_reject=False):
+    def __init__(self, state, rid="0761", readonly=(), ai="0", baud=None, slow=None, slow_reject=False, junk=""):
         self.state = dict(state)
         self.state["ID"] = rid
         self.state["AI"] = ai
@@ -19,6 +19,9 @@ class FakeRadio:
         # with slow_reject the radio also answers the write itself with "?;".
         self.slow = dict(slow or {})
         self.slow_reject = slow_reject
+        # Bytes already in the radio's buffer when we connect (a glitch on
+        # port open). Like the FT-891, a command it can't parse gets no reply.
+        self.junk = junk
         self.master, slave = os.openpty()
         tty.setraw(slave)
         self.port = os.ttyname(slave)
@@ -32,6 +35,8 @@ class FakeRadio:
         if self.baud and termios.tcgetattr(self._slave)[5] != getattr(termios, f"B{self.baud}"):
             return  # wrong speed: a real radio would only see garbage
         if cmd == "":
+            return
+        if self.junk and cmd.startswith(self.junk):
             return
         if cmd.startswith("MT") and len(cmd) >= 5:
             self._memory(cmd[:5], cmd[5:])
@@ -70,7 +75,7 @@ class FakeRadio:
             self._reply("?;")
 
     def _run(self):
-        buf = b""
+        buf = self.junk.encode()
         while True:
             try:
                 buf += os.read(self.master, 1024)
